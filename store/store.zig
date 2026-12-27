@@ -1,0 +1,473 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! A few files with numbers in place of names, on a disk that may lose its power at any time.
+//!
+//! `Disk` is a type with these functions, all lengths in whole sectors:
+//!     sectors(d) u64
+//!     read(d, sector: u64, into: []u8) !void            returns when the data is there
+//!     write(d, sector: u64, from: []const u8) !void     `from` does not change before the next wait
+//!     wait(d) !void                                     every write given so far has ended
+//!     flush(d) !void                                    makes safe what had ended when it was sent
+//! `from` and `into` are always parts of the memory that `format` or `open` got, and begin at a
+//! multiple of 512 bytes in it.
+//!
+//! A change is all or nothing for its files as far as the way allows it, and is there for `read`
+//! at once. It is there after a cut only when `confirm` has returned.
+const std = @import("std");
+const can_leave_out = @import("options").can_leave_out;
+const layout = @import("layout.zig");
+const in_place = @import("in_place.zig");
+
+pub const sector_size = layout.sector_size;
+pub const file_blocks = layout.file_blocks;
+pub const files_at_once = layout.files_at_once;
+pub const most_files = layout.most_files;
+pub const Way = layout.Way;
+pub const Shape = layout.Shape;
+const Block = layout.Block;
+const Entry = layout.Entry;
+const Sector = layout.Sector;
+const Sum = layout.Sum;
+
+pub const Change = struct {
+    file: u32,
+    what: union(enum) {
+        /// The whole content. Makes the file if it is not there.
+        replace: []const u8,
+        /// From `at` on, which is at most the size: there are no holes.
+        write: struct { at: u32, content: []const u8 },
+        remove,
+    },
+};
+
+/// The flushes by what has to be safe after them. `last`: the change itself, `confirm` returns.
+pub const Flush = enum { content, group, last, home, start, erased };
+
+/// For the tests: what is not done although the way asks for it.
+pub const LeftOut = struct { flush: Flush, what: enum { flush, wait } };
+
+/// Bytes of memory that `format` and `open` need for a store of this shape.
+pub fn memoryNeeded(shape: Shape) usize {
+    var divider: Divider = .{ .memory = null };
+    _ = Parts.take(&divider, shape);
+    return divider.used;
+}
+
+/// Sectors that a disk needs for a store of this shape.
+pub fn sectorsNeeded(shape: Shape) u64 {
+    return shape.places().end;
+}
+
+const Divider = struct {
+    memory: ?[]align(8) u8,
+    used: usize = 0,
+
+    fn take(d: *Divider, comptime T: type, count: usize) []T {
+        const from = d.used;
+        d.used = std.mem.alignForward(usize, from + count * @sizeOf(T), 8);
+        const memory = d.memory orelse return &.{};
+        const bytes: []align(8) u8 = @alignCast(memory[from..][0 .. count * @sizeOf(T)]);
+        return @ptrCast(bytes);
+    }
+};
+
+const State = enum(u8) {
+    free,
+    used,
+    /// Not needed any more, but what is safe on the disk still names it.
+    leaving,
+};
+
+/// The memory of the caller. First everything that goes to the disk, in whole sectors.
+const Parts = struct {
+    /// The first is also in front of `work`, so that both can be written as one.
+    header: []Sector,
+    /// The new blocks of a change.
+    work: []u8,
+    /// One block, for reading.
+    spare: []u8,
+    other: []Sector,
+    table: []Entry,
+    /// Sectors of the table that are not on the disk yet as they are here.
+    changed: []bool,
+    blocks: []State,
+
+    fn take(d: *Divider, shape: Shape) Parts {
+        const table_sectors = shape.tableSectors();
+        return .{
+            .header = d.take(Sector, 1),
+            .work = d.take(u8, layout.files_at_once * layout.file_blocks * shape.blockSize()),
+            .spare = d.take(u8, shape.blockSize()),
+            .other = d.take(Sector, 2),
+            .table = d.take(Entry, table_sectors * layout.entries_in_sector),
+            .changed = d.take(bool, table_sectors),
+            .blocks = d.take(State, if (shape.way == .append) 0 else shape.blocks),
+        };
+    }
+};
+
+/// What a change makes of one file.
+pub const Piece = struct {
+    file: u32,
+    /// Its blocks from `first` to before `end` are to be given a place.
+    new: Entry,
+    first: u32 = 0,
+    end: u32 = 0,
+    /// The content of these blocks, part of `work`.
+    content: []u8 = &.{},
+};
+
+pub fn format(disk: anytype, shape: Shape, memory: []align(8) u8) !void {
+    try shape.check();
+    const places = shape.places();
+    if (places.end > disk.sectors()) return error.DiskTooSmall;
+    if (memory.len < memoryNeeded(shape)) return error.MemoryTooSmall;
+    var divider: Divider = .{ .memory = memory };
+    const parts: Parts = .take(&divider, shape);
+    try disk.wait();
+
+    // Without sector 0 there is no store: that one goes first and comes back last.
+    @memset(parts.work, 0);
+    @memset(std.mem.asBytes(&parts.header[0]), 0);
+    try disk.write(0, &parts.header[0]);
+    try disk.wait();
+    try disk.flush();
+    var sector = places.table;
+    const table_end = if (shape.way == .append) sector else places.content;
+    while (sector < table_end) {
+        const count = @min(table_end - sector, parts.work.len / sector_size);
+        try disk.write(sector, parts.work[0 .. count * sector_size]);
+        try disk.wait();
+        sector += count;
+    }
+    try disk.wait();
+    try disk.flush();
+
+    const super: *layout.Super = @ptrCast(@alignCast(&parts.header[0]));
+    super.* = .{
+        .id = shape.id,
+        .way = @backingInt(shape.way),
+        .block_sectors = shape.block_sectors,
+        .files = shape.files,
+        .blocks = shape.blocks,
+        .journal = shape.journal,
+    };
+    super.sum = Sum.hash(std.mem.asBytes(super));
+    try disk.write(0, &parts.header[0]);
+    try disk.wait();
+    try disk.flush();
+}
+
+fn readShape(disk: anytype, memory: []align(8) u8) !Shape {
+    if (memory.len < sector_size) return error.MemoryTooSmall;
+    try disk.read(0, memory[0..sector_size]);
+    var super = std.mem.bytesToValue(layout.Super, memory[0..@sizeOf(layout.Super)]);
+    const sum = super.sum;
+    super.sum = 0;
+    if (super.magic != layout.Super.right_magic) return error.NoStore;
+    if (sum != Sum.hash(std.mem.asBytes(&super))) return error.NoStore;
+    const shape: Shape = .{
+        .way = std.enums.fromInt(Way, super.way) orelse return error.NoStore,
+        .block_sectors = super.block_sectors,
+        .files = super.files,
+        .blocks = super.blocks,
+        .journal = super.journal,
+        .id = super.id,
+    };
+    shape.check() catch return error.NoStore;
+    if (shape.places().end > disk.sectors()) return error.DiskTooSmall;
+    return shape;
+}
+
+pub fn Store(comptime Disk: type) type {
+    return struct {
+        const Self = @This();
+
+        disk: *Disk,
+        shape: Shape,
+        places: layout.Places,
+        parts: Parts,
+        /// Number of the group that the next change belongs to.
+        number: u64 = 1,
+        free: u32 = 0,
+        /// There are changes since the last confirmation.
+        open_group: bool = false,
+        /// Writes that may not have ended.
+        under_way: bool = false,
+        /// The disk has failed in the middle of a change. What is on it is only known after
+        /// another `open`.
+        broken: bool = false,
+        left_out: if (can_leave_out) ?LeftOut else void = if (can_leave_out) null else {},
+
+        /// Finds the store on the disk and repairs what a cut has left. The way and the sizes are
+        /// on the disk. The memory belongs to the store until it is not used any more.
+        pub fn open(disk: *Disk, memory: []align(8) u8) !Self {
+            return openWithout(disk, memory, if (can_leave_out) null else {});
+        }
+
+        pub fn openWithout(disk: *Disk, memory: []align(8) u8, left_out: @FieldType(Self, "left_out")) !Self {
+            // Those of a store that is broken.
+            try disk.wait();
+            const shape = try readShape(disk, memory);
+            if (memory.len < memoryNeeded(shape)) return error.MemoryTooSmall;
+            var divider: Divider = .{ .memory = memory };
+            var s: Self = .{
+                .disk = disk,
+                .shape = shape,
+                .places = shape.places(),
+                .parts = .take(&divider, shape),
+                .left_out = left_out,
+            };
+            @memset(s.parts.changed, false);
+            switch (shape.way) {
+                .in_place, .in_place_sum => try in_place.open(&s),
+                else => return error.NoStore,
+            }
+            return s;
+        }
+
+        /// Null: there is no such file.
+        pub fn size(s: *const Self, file: u32) error{Damaged}!?u32 {
+            if (file >= s.shape.files) return null;
+            const entry = &s.parts.table[file];
+            return switch (entry.state) {
+                Entry.gone => null,
+                Entry.there => entry.size,
+                else => error.Damaged,
+            };
+        }
+
+        /// Returns how much was read, which is less than asked for only at the end of the file.
+        pub fn read(s: *Self, file: u32, at: u32, into: []u8) !usize {
+            const length = try s.size(file) orelse return error.NoSuchFile;
+            if (at > length) return error.OutOfRange;
+            try s.settle();
+            const end = at + @min(length - at, into.len);
+            const block_size = s.shape.blockSize();
+            var position = at;
+            while (position < end) {
+                const within = position % block_size;
+                const count = @min(block_size - within, end - position);
+                try s.readBlock(s.parts.table[file].blocks[position / block_size], s.parts.spare);
+                @memcpy(into[position - at ..][0..count], s.parts.spare[within..][0..count]);
+                position += count;
+            }
+            return end - at;
+        }
+
+        /// Changes up to `files_at_once` different files as one. If it fails with `Full`,
+        /// `TooLarge`, `NoSuchFile`, `OutOfRange`, `SameFile` or `TooMany`, nothing was changed.
+        pub fn change(s: *Self, changes: []const Change) !void {
+            if (s.broken) return error.Broken;
+            var pieces: [layout.files_at_once]Piece = undefined;
+            var count: usize = 0;
+            if (changes.len > pieces.len) return error.TooMany;
+            for (changes, 0..) |one, i| {
+                for (changes[0..i]) |other| if (one.file == other.file) return error.SameFile;
+                pieces[count] = try s.plan(one) orelse continue;
+                count += 1;
+            }
+            if (count == 0) return;
+            const todo = pieces[0..count];
+            try switch (s.shape.way) {
+                .in_place, .in_place_sum => in_place.makeRoom(s, todo),
+                else => unreachable,
+            };
+            try s.settle();
+            var used: u32 = 0;
+            var c: usize = 0;
+            for (changes) |one| {
+                if (c == count or todo[c].file != one.file) continue;
+                try s.assemble(one, &todo[c], &used);
+                c += 1;
+            }
+
+            s.open_group = true;
+            errdefer s.broken = true;
+            try switch (s.shape.way) {
+                .in_place, .in_place_sum => in_place.change(s, todo),
+                else => unreachable,
+            };
+        }
+
+        /// Returns when all changes so far are safe.
+        pub fn confirm(s: *Self) !void {
+            if (s.broken) return error.Broken;
+            if (!s.open_group) return;
+            errdefer s.broken = true;
+            try switch (s.shape.way) {
+                .in_place, .in_place_sum => in_place.confirm(s),
+                else => unreachable,
+            };
+            s.open_group = false;
+            s.number += 1;
+            for (s.parts.blocks) |*state| {
+                if (state.* != .leaving) continue;
+                state.* = .free;
+                s.free += 1;
+            }
+        }
+
+        /// Null: nothing to do.
+        fn plan(s: *Self, one: Change) !?Piece {
+            if (one.file >= s.shape.files) return error.NoSuchFile;
+            const block_size = s.shape.blockSize();
+            const most = layout.file_blocks * block_size;
+            const old = &s.parts.table[one.file];
+            var piece: Piece = .{ .file = one.file, .new = old.* };
+            piece.new.number = s.number;
+            switch (one.what) {
+                .replace => |content| {
+                    if (content.len > most) return error.TooLarge;
+                    piece.new = .{ .number = s.number, .size = @intCast(content.len), .state = Entry.there };
+                    piece.end = layout.blocksFor(piece.new.size, block_size);
+                },
+                .write => |write_| {
+                    const length = try s.size(one.file) orelse return error.NoSuchFile;
+                    if (write_.at > length) return error.OutOfRange;
+                    if (write_.content.len > most - write_.at) return error.TooLarge;
+                    if (write_.content.len == 0) return null;
+                    const end = write_.at + @as(u32, @intCast(write_.content.len));
+                    piece.new.size = @max(length, end);
+                    piece.first = write_.at / block_size;
+                    piece.end = layout.blocksFor(end, block_size);
+                },
+                .remove => {
+                    if (old.state == Entry.gone) return error.NoSuchFile;
+                    piece.new = .{ .number = s.number };
+                },
+            }
+            return piece;
+        }
+
+        /// Puts the new blocks together in `work`, with what stays of the old ones and zeros after
+        /// the end of the file.
+        fn assemble(s: *Self, one: Change, piece: *Piece, used: *u32) !void {
+            const block_size = s.shape.blockSize();
+            piece.content = s.parts.work[used.*..][0 .. (piece.end - piece.first) * block_size];
+            used.* += @intCast(piece.content.len);
+            @memset(piece.content, 0);
+            switch (one.what) {
+                .replace => |content| @memcpy(piece.content[0..content.len], content),
+                .write => |write_| {
+                    const old = &s.parts.table[one.file];
+                    const old_count = old.count(block_size);
+                    const from = write_.at - piece.first * block_size;
+                    const to = from + write_.content.len;
+                    const last = piece.end - 1;
+                    if (from != 0 and piece.first < old_count)
+                        try s.readBlock(old.blocks[piece.first], piece.content[0..block_size]);
+                    const last_content = piece.content[(last - piece.first) * block_size ..];
+                    if (to % block_size != 0 and last < old_count and (from == 0 or last != piece.first))
+                        try s.readBlock(old.blocks[last], last_content);
+                    @memcpy(piece.content[from..to], write_.content);
+                },
+                .remove => {},
+            }
+        }
+
+        pub fn readBlock(s: *Self, block: Block, into: []u8) !void {
+            try s.disk.read(s.places.content + @as(u64, block.place) * s.shape.block_sectors, into);
+            if (s.shape.way.hasSums() and Sum.hash(into) != block.sum) return error.Damaged;
+        }
+
+        pub fn give(s: *Self, sector: u64, from: []const u8) !void {
+            s.under_way = true;
+            try s.disk.write(sector, from);
+        }
+
+        /// Before anything is read, or memory used again that was given to the disk.
+        pub fn settle(s: *Self) !void {
+            if (!s.under_way) return;
+            errdefer s.broken = true;
+            try s.disk.wait();
+            s.under_way = false;
+        }
+
+        pub fn flush(s: *Self, which: Flush) !void {
+            if (can_leave_out) if (s.left_out) |left_out| if (left_out.flush == which) {
+                switch (left_out.what) {
+                    .wait => try s.disk.flush(),
+                    .flush => try s.settle(),
+                }
+                return;
+            };
+            // A flush covers only what had ended when it was sent.
+            try s.settle();
+            try s.disk.flush();
+        }
+
+        /// The first block that is free, for block `i` of the piece. There is one: see `makeRoom`.
+        pub fn allocate(s: *Self, piece: *Piece, i: u32) void {
+            const place = std.mem.findScalar(State, s.parts.blocks, .free).?;
+            s.parts.blocks[place] = .used;
+            s.free -= 1;
+            piece.new.blocks[i].place = @intCast(place);
+        }
+
+        pub fn release(s: *Self, block: Block, state: State) void {
+            // In place, after a cut, two files may have the same block.
+            if (s.parts.blocks[block.place] != .used) return;
+            s.parts.blocks[block.place] = state;
+            s.free += @intFromBool(state == .free);
+        }
+
+        /// Gives the new blocks of a piece to the disk, neighbours as one write.
+        pub fn giveContent(s: *Self, piece: *Piece) !void {
+            const block_size = s.shape.blockSize();
+            const blocks = piece.new.blocks[piece.first..piece.end];
+            for (blocks, 0..) |*block, i| {
+                block.sum = if (s.shape.way.hasSums()) Sum.hash(piece.content[i * block_size ..][0..block_size]) else 0;
+            }
+            var from: usize = 0;
+            for (1..blocks.len + 1) |to| {
+                if (to < blocks.len and blocks[to].place == blocks[to - 1].place + 1) continue;
+                const sector = s.places.content + @as(u64, blocks[from].place) * s.shape.block_sectors;
+                try s.give(sector, piece.content[from * block_size .. to * block_size]);
+                from = to;
+            }
+        }
+
+        pub fn setEntry(s: *Self, piece: *const Piece) void {
+            s.parts.table[piece.file] = piece.new;
+            s.parts.changed[piece.file / layout.entries_in_sector] = true;
+        }
+
+        /// Gives the changed sectors of the table to the disk. Each is a write of its own: of a
+        /// longer one no disk promises that every sector is old or new.
+        pub fn giveTable(s: *Self) !void {
+            const bytes = std.mem.sliceAsBytes(s.parts.table);
+            for (s.parts.changed, 0..) |*changed, i| {
+                if (!changed.*) continue;
+                try s.give(s.places.table + i, bytes[i * sector_size ..][0..sector_size]);
+                changed.* = false;
+            }
+        }
+
+        pub fn readTable(s: *Self) !void {
+            try s.disk.read(s.places.table, std.mem.sliceAsBytes(s.parts.table));
+        }
+
+        /// After the table is complete: which blocks are free, and the highest number.
+        pub fn countBlocks(s: *Self) void {
+            @memset(s.parts.blocks, .free);
+            for (s.parts.table) |*entry| {
+                s.number = @max(s.number, entry.number +| 1);
+                if (!s.canBe(entry)) {
+                    entry.state = Entry.damaged;
+                    continue;
+                }
+                for (entry.blocks[0..entry.count(s.shape.blockSize())]) |block| s.parts.blocks[block.place] = .used;
+            }
+            s.free = @intCast(std.mem.countScalar(State, s.parts.blocks, .free));
+        }
+
+        fn canBe(s: *const Self, entry: *const Entry) bool {
+            if (entry.state == Entry.gone) return true;
+            if (entry.state != Entry.there or entry.size > layout.file_blocks * s.shape.blockSize()) return false;
+            for (entry.blocks[0..entry.count(s.shape.blockSize())]) |block| {
+                if (block.place >= s.shape.blocks) return false;
+            }
+            return true;
+        }
+    };
+}

@@ -84,7 +84,7 @@ fn expectAfterCut(kind: model.Kind, sectors: u32, operations: []const u8, result
     for (results, found.items) |want, got| try testing.expectEqualStrings(want, got);
     // The disk in order asks once for the whole cut, before anything is counted.
     if (kind != .in_order and std.mem.indexOf(u8, operations, "cut") == null)
-        try testing.expectEqual(results.len, possible);
+        try testing.expectEqual(@as(f64, @floatFromInt(results.len)), possible);
 }
 
 test "usual: any sector that is not safe is there or not" {
@@ -140,6 +140,12 @@ test "no whole sectors: old, new, half of each, or nothing to read" {
     try expectAfterCut(.no_whole_sectors, 1, "0=a", &.{ "!", ".", "[.a]", "[a.]", "a" });
     try expectAfterCut(.no_whole_sectors, 1, "0=a wait flush", &.{"a"});
     try expectAfterCut(.no_whole_sectors, 2, "0=a wait flush 1=b", &.{ "a!", "a.", "a[.b]", "a[b.]", "ab" });
+}
+
+test "no whole writes: the same, but only where several sectors were one write" {
+    try expectAfterCut(.no_whole_writes, 2, "0=a 1=b", &.{ "..", ".b", "a.", "ab" });
+    try expectAfterCut(.no_whole_writes, 2, "0=a wait flush 0=bc wait flush 1=d", &.{ "bc", "bd" });
+    try expectAfterCut(.no_whole_writes, 2, "0=xy wait flush 0=ay wait", &.{ "!y", "[ax]y", "[xa]y", "ay", "xy" });
 }
 
 test "ignores flushes: nothing is ever safe" {

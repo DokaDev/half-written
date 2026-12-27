@@ -20,7 +20,11 @@ pub const Kind = enum {
     in_order,
     /// Any sector that is not safe is there or not, whole.
     usual,
-    /// As `usual`, and a sector that is not safe may also be half old and half new, or unreadable.
+    /// As `usual`, and a sector that is not safe may also be half old and half new, or unreadable,
+    /// if it was written together with others. The manual says it only for a write that had not
+    /// ended; here it is so until the write is safe, which leaves more disks and none less.
+    no_whole_writes,
+    /// The same also for a write of one sector.
     no_whole_sectors,
     /// As `usual`, but a flush makes nothing safe.
     ignores_flushes,
@@ -36,6 +40,8 @@ pub const Error = error{
     StillUnderWay,
     ChangedBeforeWait,
     OutOfMemory,
+    /// See `fails_in`.
+    Failed,
 };
 
 pub const Operation = union(enum) {
@@ -55,8 +61,8 @@ pub const Counts = struct {
 
 const none = std.math.maxInt(u32);
 const unreadable = none - 1;
-/// Number of possible disks. Saturates, which takes 10^77 of them.
-pub const Number = u256;
+/// Number of possible disks. Exact up to 2^53.
+pub const Number = f64;
 
 const Version = struct {
     /// Index into `contents`.
@@ -65,6 +71,9 @@ const Version = struct {
     given: u32 = 0,
     ended: u32 = 0,
     safe: bool = true,
+    /// Found by the first cut, not written after it.
+    from_first: bool = false,
+    may_tear: bool = false,
     /// The version of the same sector that was given before this one.
     older: u32 = none,
 };
@@ -90,6 +99,11 @@ pub const Disk = struct {
     cuts_left: u32 = 0,
     /// Off for a store that leaves out a wait on purpose.
     strict: bool = true,
+    /// After so many more operations one fails, without having done anything.
+    fails_in: ?u32 = null,
+    was_cut: bool = false,
+    /// After the first cut: how many of the possible disks this one still stands for.
+    stands_for: Number = 1,
     given: std.ArrayList(struct { from: []const u8, content: u32 }) = .empty,
     /// No version in the list is out of use, so a copy is a plain copy.
     tidy: bool = true,
@@ -119,6 +133,8 @@ pub const Disk = struct {
         std.debug.assert(d.contents == other.contents and d.newest.len == other.newest.len);
         d.kind = other.kind;
         d.time = other.time;
+        d.was_cut = other.was_cut;
+        d.stands_for = other.stands_for;
         d.versions.clearRetainingCapacity();
         d.given.clearRetainingCapacity();
         d.tidy = true;
@@ -163,6 +179,7 @@ pub const Disk = struct {
 
     pub fn read(d: *Disk, sector: u64, into: []u8) Error!void {
         const first = try d.range(sector, into.len);
+        try d.fail();
         d.counts.reads += 1;
         d.counts.sectors_read += into.len / sector_size;
         for (0..into.len / sector_size) |i| {
@@ -180,7 +197,13 @@ pub const Disk = struct {
         // The first look at this sector after a cut: from now on it is this one.
         d.tidy = false;
         const whole = d.length(sector);
-        const chosen = d.choices.?.content(whole + d.extra(whole));
+        const count = whole + d.extra(sector);
+        const chosen = d.choices.?.content(count);
+        const first = d.countFromFirst(sector);
+        if (first == whole)
+            d.stands_for /= @floatFromInt(count)
+        else if (chosen < first)
+            d.stands_for /= @floatFromInt(first);
         if (chosen < whole) {
             d.newest[sector] = d.at(sector, chosen);
         } else {
@@ -198,8 +221,12 @@ pub const Disk = struct {
     }
 
     /// Contents a sector may have beside the whole versions of it.
-    fn extra(d: *const Disk, whole: u32) u32 {
-        return if (d.kind == .no_whole_sectors and whole > 1) 3 else 0;
+    fn extra(d: *const Disk, sector: u32) u32 {
+        const newest = d.versions.items[d.newest[sector]];
+        if (newest.older == none) return 0;
+        var v = d.newest[sector];
+        while (v != none) : (v = d.versions.items[v].older) if (d.versions.items[v].may_tear) return 3;
+        return 0;
     }
 
     fn mix(d: *Disk, first: u32, second: u32) !u32 {
@@ -218,6 +245,13 @@ pub const Disk = struct {
         return count;
     }
 
+    fn countFromFirst(d: *const Disk, sector: u32) u32 {
+        var count: u32 = 0;
+        var v = d.newest[sector];
+        while (v != none) : (v = d.versions.items[v].older) count += @intFromBool(d.versions.items[v].from_first);
+        return count;
+    }
+
     /// The version with this number, from 0 for the oldest.
     fn at(d: *const Disk, sector: u32, number: u32) u32 {
         var v = d.newest[sector];
@@ -227,6 +261,7 @@ pub const Disk = struct {
 
     pub fn write(d: *Disk, sector: u64, from: []const u8) Error!void {
         const first = try d.range(sector, from.len);
+        try d.fail();
         const content: u32 = @intCast(d.contents.items.len);
         for (0..from.len / sector_size) |i|
             try d.contents.append(d.gpa, from[i * sector_size ..][0..sector_size].*);
@@ -235,6 +270,7 @@ pub const Disk = struct {
     }
 
     pub fn wait(d: *Disk) Error!void {
+        try d.fail();
         for (d.given.items) |given| {
             for (0..given.from.len / sector_size) |i| {
                 if (!std.mem.eql(u8, given.from[i * sector_size ..][0..sector_size], &d.contents.items[given.content + i]))
@@ -246,8 +282,21 @@ pub const Disk = struct {
     }
 
     pub fn flush(d: *Disk) Error!void {
-        if (d.cuts_left > 0 and d.choices.?.cutHere()) return error.PowerFailed;
+        try d.fail();
+        try d.maybeFail();
         try d.repeat(.flush);
+    }
+
+    fn fail(d: *Disk) Error!void {
+        const left = d.fails_in orelse return;
+        d.fails_in = if (left == 0) null else left - 1;
+        if (left == 0) return error.Failed;
+    }
+
+    pub fn maybeFail(d: *Disk) Error!void {
+        if (d.cuts_left == 0 or !d.choices.?.cutHere()) return;
+        d.cuts_left -= 1;
+        return error.PowerFailed;
     }
 
     /// Carries out an operation, also one from the list of another disk with the same contents.
@@ -268,6 +317,7 @@ pub const Disk = struct {
                         .given = d.time,
                         .ended = none,
                         .safe = false,
+                        .may_tear = d.kind == .no_whole_sectors or d.kind == .no_whole_writes and write_.count > 1,
                         .older = newest.*,
                     });
                     newest.* = @intCast(all.items.len - 1);
@@ -285,7 +335,9 @@ pub const Disk = struct {
                 if (d.kind == .ignores_flushes) return;
                 const first = d.first_unsafe;
                 for (all.items[first..]) |*version| {
-                    if (version.ended != none) version.safe = true;
+                    if (version.ended == none) continue;
+                    version.safe = true;
+                    version.may_tear = false;
                 }
                 for (d.newest) |newest| {
                     if (newest >= first and all.items[newest].older != none) d.forget(newest);
@@ -316,8 +368,7 @@ pub const Disk = struct {
         const all = d.versions.items;
         d.tidy = false;
         if (d.kind == .in_order) {
-            var unsafe: u32 = 0;
-            for (all) |version| unsafe += @intFromBool(!version.safe);
+            const unsafe = d.unsafeCount();
             // A disk where nothing is open has nothing to ask.
             var left = if (unsafe == 0) 0 else d.choices.?.content(unsafe + 1);
             for (all) |*version| {
@@ -334,7 +385,9 @@ pub const Disk = struct {
             version.given = 0;
             version.ended = 0;
             version.safe = true;
+            if (!d.was_cut) version.from_first = true;
         }
+        d.was_cut = true;
         d.time = 0;
         d.first_under_way = @intCast(all.len);
         d.first_unsafe = @intCast(all.len);
@@ -363,13 +416,23 @@ pub const Disk = struct {
         return std.mem.eql(u8, &d.contents.items[one], &d.contents.items[other]);
     }
 
+    /// Decides now what this sector has.
+    pub fn ask(d: *Disk, sector: u32) void {
+        _ = d.find(sector) catch {};
+    }
+
+    pub fn unsafeCount(d: *const Disk) u32 {
+        var count: u32 = 0;
+        for (d.versions.items) |version| count += @intFromBool(!version.safe);
+        return count;
+    }
+
     /// After a cut: how many different disks there can be, as far as nobody has looked yet.
     pub fn possible(d: *const Disk) Number {
         var number: Number = 1;
         for (d.newest, 0..) |newest, sector| {
             if (d.versions.items[newest].older == none) continue;
-            const whole = d.length(@intCast(sector));
-            number *|= whole + d.extra(whole);
+            number *= @floatFromInt(d.length(@intCast(sector)) + d.extra(@intCast(sector)));
         }
         return number;
     }

@@ -12,13 +12,38 @@ comptime {
 }
 
 pub fn build(b: *std.Build) void {
-    const tests = b.addTest(.{
-        .name = "test-store",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/tests.zig"),
-            .target = b.graph.host,
-            .optimize = .debug,
-        }),
-    });
+    // For the kernel. Neither module needs an operating system.
+    addStore(b, b.addModule("store", .{ .root_source_file = b.path("store/store.zig") }), false);
+    _ = b.addModule("changes", .{ .root_source_file = b.path("tests/changes.zig") });
+
+    const tests = b.addTest(.{ .name = "test-store", .root_module = testModule(b, "tests/tests.zig", .debug) });
     b.step("test", "Run the tests on this machine").dependOn(&b.addRunArtifact(tests).step);
+
+    // Checks stay on: a store that is about to write outside its memory has to stop.
+    const cuts = b.addExecutable(.{ .name = "cuts", .root_module = testModule(b, "tests/main.zig", .safe) });
+    const run = b.addRunArtifact(cuts);
+    run.addPassthruArgs();
+    b.step("cuts", "Cut the power at every place: zig build cuts -- changes").dependOn(&run.step);
+    b.step("install-cuts", "Build only zig-out/bin/cuts").dependOn(&b.addInstallArtifact(cuts, .{}).step);
+}
+
+fn testModule(b: *std.Build, root: []const u8, optimize: std.lang.Optimize) *std.Build.Module {
+    const store = b.createModule(.{ .root_source_file = b.path("store/store.zig") });
+    addStore(b, store, true);
+    return b.createModule(.{
+        .root_source_file = b.path(root),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "store", .module = store },
+            .{ .name = "changes", .module = b.createModule(.{ .root_source_file = b.path("tests/changes.zig") }) },
+        },
+    });
+}
+
+/// `can_leave_out`: one flush or wait can be left out, for the tests only.
+fn addStore(b: *std.Build, module: *std.Build.Module, can_leave_out: bool) void {
+    const options = b.addOptions();
+    options.addOption(bool, "can_leave_out", can_leave_out);
+    module.addOptions("options", options);
 }

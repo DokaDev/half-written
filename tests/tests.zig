@@ -2,4 +2,7 @@
 test {
     _ = @import("choices.zig");
     _ = @import("disk_test.zig");
+    _ = @import("changes");
+    _ = @import("store_test.zig");
+    _ = @import("cuts_test.zig");
 }
