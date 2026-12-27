@@ -13,6 +13,13 @@ pub fn in8(port: u16) u8 {
     );
 }
 
+pub fn in32(port: u16) u32 {
+    return asm volatile ("inl %[port], %[value]"
+        : [value] "={eax}" (-> u32),
+        : [port] "N{dx}" (port),
+    );
+}
+
 pub fn out8(port: u16, value: u8) void {
     asm volatile ("outb %[value], %[port]"
         :

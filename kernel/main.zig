@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 const std = @import("std");
 const boot = @import("boot_info");
+const clock = @import("clock.zig");
 const cpu = @import("cpu.zig");
+const disk_test = @import("disk_test.zig");
 const exceptions = @import("exceptions.zig");
 const fail = @import("fail.zig");
+const memory = @import("memory.zig");
+const nvme = @import("nvme.zig");
 const order = @import("order.zig");
 const serial = @import("serial.zig");
 
@@ -13,7 +17,7 @@ pub const panic = std.debug.FullPanic(struct {
     }
 }.panic);
 
-const Run = enum { start, @"page-fault" };
+const Run = enum { start, @"page-fault", driver };
 
 export fn kernel_main(info: *const boot.BootInfo) callconv(.c) noreturn {
     exceptions.install();
@@ -23,6 +27,9 @@ export fn kernel_main(info: *const boot.BootInfo) callconv(.c) noreturn {
     if (info.magic != boot.magic or info.major != boot.major or info.total_size < @sizeOf(boot.BootInfo))
         fail.stop("boot info: magic {x} major {d} size {d}", .{ info.magic, info.major, info.total_size });
 
+    memory.init(info);
+    clock.init();
+
     const text = order.read() orelse fail.stop("no order", .{});
     const run = std.meta.stringToEnum(Run, text) orelse fail.stop("unknown order: {s}", .{text});
     serial.print("RUN {s}\n", .{text});
@@ -30,7 +37,23 @@ export fn kernel_main(info: *const boot.BootInfo) callconv(.c) noreturn {
         .start => {},
         // Shows that a fault is reported and that the run counts as failed.
         .@"page-fault" => @as(*volatile u8, @ptrFromInt(0xffff_f000_0000_0000)).* = 0,
+        .driver => disk_test.run(startDisk()) catch |failure| fail.stop("driver: {s}", .{@errorName(failure)}),
     }
     serial.print("DONE {s}\n", .{text});
     cpu.exit(.success);
+}
+
+var disk: nvme.Disk = undefined;
+
+fn startDisk() *nvme.Disk {
+    disk = nvme.start() catch |failure| fail.stop("disk: {s}", .{@errorName(failure)});
+    const facts = disk.facts;
+    serial.print("DISK sectors={d} version={x} transfer={d} was_enabled={}\n", .{
+        disk.sectors(), facts.version, facts.largest_transfer, facts.was_enabled,
+    });
+    serial.print("DISK write_cache={x} enabled={} atomic={d},{d} namespace={x}:{d},{d}\n", .{
+        facts.write_cache,        facts.write_cache_enabled, facts.atomic,                      facts.atomic_power_fail,
+        facts.namespace_features, facts.namespace_atomic,    facts.namespace_atomic_power_fail,
+    });
+    return &disk;
 }

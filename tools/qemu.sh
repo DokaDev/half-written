@@ -4,6 +4,7 @@
 #   tools/qemu.sh kvm|tcg MiB SECONDS DISK ORDER
 # DISK is the file behind the NVMe disk, ORDER what the kernel is to do. After SECONDS the machine
 # is ended. The exit status is the one of QEMU: 33 if the kernel reported success.
+# NVME_OPTIONS is added to the device, as in NVME_OPTIONS=,write-cache=off
 # Runs inside the toolchain container.
 set -eu
 accel=$1 memory=$2 limit=$3 disk=$4 order=$5
@@ -29,7 +30,7 @@ timeout -k 5 "$limit" qemu-system-x86_64 -machine q35 -accel "$accel" -cpu "$cpu
     -drive if=pflash,format=raw,unit=1,file="$vars" \
     -drive format=raw,snapshot=on,file=build/boot.img \
     -blockdev driver=file,node-name=store,filename="$disk" \
-    -device nvme,drive=store,serial=store \
+    -device nvme,drive=store,serial=store"${NVME_OPTIONS:-}" \
     -fw_cfg name=opt/half-written/order,string="$order" \
     -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 </dev/null || status=$?
 exit "$status"

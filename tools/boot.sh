@@ -5,10 +5,11 @@
 #   tools/boot.sh [kvm|tcg] [MiB] [run]
 #     start        starts and ends
 #     page-fault   ends in the report of a page fault
+#     driver       tries of the driver for the NVMe disk
 # Runs on the host. Exit status 0 only if the kernel reported success. Leaves boot.log and nvme.img in
-# build/. BOOT_LIMIT changes the limit in time, in seconds.
+# build/. BOOT_LIMIT changes the limit in time, in seconds, NVME_OPTIONS is passed on to tools/qemu.sh.
 set -eu
-accel=${1:-kvm} memory=${2:-256} run=${3:-start}
+accel=${1:-kvm} memory=${2:-256} run=${3:-driver}
 case $accel in
     kvm) limit=60 ;;
     tcg) limit=240 ;;
@@ -26,8 +27,8 @@ status=0
 # shellcheck disable=SC2016
 "$root/dev" sh -c 'tools/build.sh >&2 || exit 1
     rm -f build/nvme.img && truncate -s 4M build/nvme.img &&
-    exec tools/qemu.sh "$1" "$2" "$3" build/nvme.img "$4"' \
-    sh "$accel" "$memory" "$limit" "$run" </dev/null >"$root/build/boot.log" || status=$?
+    NVME_OPTIONS=$5 exec tools/qemu.sh "$1" "$2" "$3" build/nvme.img "$4"' \
+    sh "$accel" "$memory" "$limit" "$run" "${NVME_OPTIONS:-}" </dev/null >"$root/build/boot.log" || status=$?
 
 # The firmware moves the cursor and clears the screen.
 sed 's/\x1b\[[0-9;?=]*[A-Za-z]//g; s/\r//g' "$root/build/boot.log"
