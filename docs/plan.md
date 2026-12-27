@@ -1,0 +1,85 @@
+# Plan
+
+## Parts
+
+- **Store**: a few files in blocks on a disk, written in one of the ways below. It touches no hardware. All it knows of a disk is: read, write, wait for the writes that were given to it, flush. The same code runs in the kernel and as an ordinary program.
+- **Model of a disk**: memory that remembers every version of every sector since the last flush, and can be cut at any time.
+- **Kernel**: the loader and the machine of [first-light](https://github.com/DokaDev/first-light) as a submodule, a driver for an NVMe disk, and the store on it. The disk with the store is not the one the machine starts from.
+
+The files have numbers in place of names. The size of a file and the place of its blocks are in its entry, all entries have the same size and none crosses the border of a sector.
+
+## What the disk promises
+
+| Disk | After a cut |
+|---|---|
+| in order | all writes up to some point, nothing after it |
+| usual | a write is safe once a flush that was sent after its end has ended. Of all others any sector may be there or not, whatever the order was. One sector is old or new, never mixed |
+| no whole sectors | as usual, and the sectors that were being written may be mixed, or give an error when read |
+| ignores flushes | as usual, but a flush keeps nothing |
+
+"Usual" is what the ways of writing are made for. The first is what one sees if only the machine is stopped and not the disk. The last two are there to see what breaks.
+
+The manuals and what is known of real disks: `disk-rules.md`, to be written.
+
+## Ways to write
+
+| Way | A change is | It counts when |
+|---|---|---|
+| in place | the blocks of the file, then its entry | nobody can say |
+| in place with a checksum | the same, and the checksum of the content in the entry | the checksum fits |
+| new place | new blocks, flush, then the entry that names them | the sector with the entry is written |
+| journal for everything | blocks and entries into a journal, flush, a sector that closes the group, flush, later to their places | the closing sector is written |
+| journal for the entries | new content to its place first, flush, then only the entries into the journal | the closing sector is written |
+| copy on write | new blocks, new blocks for all that leads to them, flush, then one of two root sectors in turn | the root sector is written |
+| only append | content and entry at the end of one long log, the latest one counts | its checksum fits |
+
+Where a flush could be replaced by a checksum over what was to be flushed, both forms exist.
+
+## Changes
+
+- Replace a file by a shorter, an equal and a longer one, write into the middle of it, append to it, make one, remove one.
+- Two files that belong together: what is taken from one is added to the other.
+- After a removal the next file gets the blocks that have become free.
+- One change for each flush at the end, and several changes that share one.
+
+Every block of content says which file, which version and which position it belongs to. So for every byte that is found it is known where it came from.
+
+## What counts as right
+
+After the cut and the repair at the next start:
+
+1. Each file is as it was at one moment of its history, as a whole. The size fits the content.
+2. That moment is not before the last change that was confirmed.
+3. Files that belong together are from the same moment.
+4. A file that was not changed is unchanged.
+5. Nothing of another file or of a removed one is in it.
+6. The next change works, and what it writes is there after another start.
+7. If the repair itself is cut at any place, the next one leads to the same files.
+
+What comes out is sorted: right, older than confirmed, wrong and noticed, wrong and not noticed, nothing readable at all. For the ways that cannot do better, wrong is the expected result. It is counted, not hidden.
+
+## Where the power is cut
+
+- **Model**: at every place between two writes. At each place with n sectors that are not safe, all 2^n combinations if n is small enough; otherwise all that differ in at most a few sectors from "nothing of it" and from "all of it", and random ones from fixed seeds. The number of cuts and the number of possible ones are printed. "All" is said only where it was all.
+- **Repair**: the same cuts once more in the writes of the repair.
+- **Machine, afterwards**: QEMU records the writes and flushes of the driver. They have to be the ones the model has seen. From the record a disk is made for each cut, the kernel starts with it, repairs, and reports the files. The result has to be the one of the model.
+- **Machine, really**: QEMU is ended from outside at any moment, and the kernel starts again with what is there. This cuts between writes only, because what QEMU has written stays with the host.
+
+## Left out on purpose
+
+- Each flush of each way, one at a time: at how many cuts is the result wrong, and what is wrong?
+- Each wait before a flush: the flush does not cover a write that has not ended.
+- The checksum, the number of the version, the order of the two last steps.
+- A flush that the disk ignores.
+- Mistakes are put into the store and into the driver, one at a time, to see whether the checks notice.
+
+## Measurements
+
+| What | How |
+|---|---|
+| writes, bytes and flushes for one change | counted in the model, for a small and a large file, for one change and for several that share a flush |
+| reads and writes of the repair | counted, against the size of the journal or the log and against the number of files |
+| space that is not available for files | counted |
+| time for a change in the machine | the driver on the disk of QEMU, with the time of a write and of a flush alone beside it |
+
+The times say something about QEMU and the disk below it, not about disks in general. The counts do not depend on that.

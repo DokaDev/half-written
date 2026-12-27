@@ -1,0 +1,2 @@
+*.zig linguist-language=Zig
+*.zon linguist-language=Zig
