@@ -53,3 +53,6 @@ jobs:
 
       - name: The kernel in QEMU
         run: tools/boot.sh tcg
+
+      - name: What the driver sent and what QEMU recorded
+        run: tools/boot.sh tcg 256 record
