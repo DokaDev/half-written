@@ -59,3 +59,6 @@ jobs:
 
       - name: The store on the disk of the machine and on the model
         run: tools/boot.sh tcg 256 "store in_place_sum 1 40 48 single"
+
+      - name: Cuts made from the record
+        run: tools/cuts.sh tcg in_place 1 40 48 single
