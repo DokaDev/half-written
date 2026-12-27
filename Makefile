@@ -1,16 +1,20 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-.PHONY: check test boot clean
+.PHONY: check test cuts boot clean
 
 # Everything except the boot.
 check:
-	./dev sh -c 'zig fmt --check build.zig kernel tests && zig build test --summary all && tools/build.sh'
+	./dev sh -c 'zig fmt --check build.zig kernel store tests && zig build test --summary all && tools/build.sh'
 
 test:
 	./dev zig build test --summary all
+
+# The power cut at every place of the changes, on every kind of disk. Some minutes.
+cuts:
+	./dev zig build cuts -- changes
 
 # In QEMU with the loader of first-light. Needs /dev/kvm; tools/boot.sh tcg does not.
 boot:
 	tools/boot.sh kvm
 
 clean:
-	rm -rf build .zig-cache kernel/.zig-cache
+	rm -rf build zig-out .zig-cache kernel/.zig-cache
