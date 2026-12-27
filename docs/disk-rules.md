@@ -217,5 +217,88 @@ Conclusions from its source; mistakes that do not show there:
 - `RDY` changes at once, so a missing wait is not noticed.
 - Doorbells: a tail beyond the end of the queue is ignored without an answer, [ctrl.c L8243-L8258](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/hw/nvme/ctrl.c#L8243-L8258).
 - `PRP1` that is not aligned to 4 bytes is accepted.
-- A flush needs no write to have ended in order to succeed. The block layer below decides what it covers (next part).
+- A flush needs no write to have ended in order to succeed. The block layer below decides what it covers, see the part on QEMU.
 - A reset waits for the writes that are under way, [ctrl.c L7652-L7671](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/hw/nvme/ctrl.c#L7652-L7671). A real disk may drop them.
+
+## NVMe: what is promised about data
+
+### What a completed write is worth
+
+After a write has completed, reads that are sent later return its data. The exception (1.4c §6.4.2, NVM 1.3 §2.1.4.3.2) needs all of these together:
+
+- the disk has a volatile write cache,
+- the cache is on,
+- the write did not set `FUA`,
+- no flush of the same namespace has completed since,
+- the power went without the shutdown procedure, normal or abrupt, having been completed.
+
+Then a read "may return older data". How old is not said. NVM 1.3 speaks only of reads that return data at all, so an error is possible as well.
+
+- `VWC` bit 0 in the answer to Identify says whether there is a volatile cache. A cache whose content reaches the medium when the power fails does not count as volatile and is not reported there (§5.21.1.6). So a disk with capacitors may say that it has none.
+- The cache is on or off by feature 06h, bit 0 (§5.21.1.6, figure 285). Without a volatile cache setting it is refused. Base 2.4 §5.2.30.1.4 adds what off means: what a command has written is on the medium when it ends.
+- Base 2.4 has a bit for one namespace that says there is no volatile cache for it (`VWCNP`).
+
+### Flush
+
+§6.8, in Base 2.4 §7.2.
+
+- It puts on the medium what was written by the commands of the namespace that had **completed before the flush was submitted**.
+- Commands that had been sent and had not ended are not covered. The disk may write out more, and does not say so.
+- With no volatile cache, or with the cache off, it succeeds and does nothing.
+- It is one command among others: it does not hold back commands that are sent after it.
+
+Conclusion: a write that is sent after a flush, but before the flush has completed, can reach the medium before everything that the flush covers. So the sector that makes a change count has to wait for the completion of the flush, not only be sent after it.
+
+### FUA
+
+- Write (figure 406): data and metadata are on the medium before the completion is reported. This holds for this command only. The text says that there is no implied order with other commands.
+- Read (figure 376): the blocks are first written out if they are in the cache, then read from the medium.
+
+Conclusion: `FUA` replaces the flush after the closing sector, not the flush before it.
+
+### Order
+
+- Apart from fused commands each command stands alone. The disk does not look whether two commands touch the same blocks. If an order is needed, the host makes it (§6.3, NVM 1.3 §2.1.2).
+- Commands of one queue may be taken and may end in any order (§4.13).
+
+Conclusion: two writes to the same block that are under way together leave either of the two. After a cut the order of the writes that are not safe says nothing, not even for writes that were sent one after the other and had both completed.
+
+### A write that is cut off
+
+§6.4.2 and figure 251, NVM 1.3 §2.1.4.3.
+
+| The write | Reads after the failure |
+|---|---|
+| has at most `AWUPF` blocks (`NAWUPF` if the namespace names one) and does not cross a boundary | all old or all new, for the whole write |
+| is longer, or crosses a boundary | "no guarantee" about the data in its range |
+
+- `AWUPF` counts from 0: 0 means one block. It is allowed to be 0, and then only a write of a single block is promised to be whole.
+- The boundaries come from `NABSPF` and `NABO` of the namespace (§6.4.3). 0 means there are none.
+- The definition of a torn write speaks of some blocks with old and some with new content. This describes the case, it is not a promise for a longer write.
+- `AWUN` is something else: it says what other commands see while all goes well, and has nothing to do with a failure (§6.4.1). It may be larger than `AWUPF`.
+- `MDTS` is something else again. A write as long as `MDTS` allows is one command and still not whole.
+- NVM 1.3 §2.1.4.5 has a mode in which each part of a write between two boundaries is whole for itself.
+- The metadata of a block is written together with the block (§4.5).
+
+Not said in the text:
+
+- What a cut does to blocks beside the ones being written. Measurements of flash chips show that it can do something (below).
+- Whether a write of several blocks that had completed and is then lost from the cache is lost as a whole. The rule above is about writes that are interrupted. Conclusion: count on each block for itself.
+- How a block that has become unreadable is told. The read then ends with an error, for example 2/81h (unrecovered read error, figure 133). Conclusion: an error when reading after a cut is one more thing that a repair has to be able to meet.
+
+### Shutdown and reset
+
+- Shutdown notification (§7.6.2, Base 2.4 §3.6.1): the host says that the power will go. When `SHST` is 2, the power may go: what had completed is kept, without a flush. 01b is the normal way, 10b the abrupt one for the case that there is little time. Without it, only flush and `FUA` count.
+- Reset by `EN` = 0: writes whose completion has been posted are not lost by it (figure 78). Nothing is said for those that were under way.
+- Base 2.4 §8.2.6 describes a signal by which the machine tells the disk that the power is failing. It is optional and not in 1.4c.
+
+### What a read after a cut may return
+
+Conclusion from all of the above, for one block and with a disk that keeps to the text:
+
+| Last writes to the block | Possible |
+|---|---|
+| completed, then a flush sent and completed; or completed with `FUA` | this write |
+| completed, no flush after it | this write or an older one, back to the last one that is safe |
+| not completed, one block | this write, or what would be there without it |
+| not completed, part of a longer write than `AWUPF` | anything, or an error; in practice old or new for each block |
