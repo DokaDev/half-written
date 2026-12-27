@@ -11,7 +11,7 @@ const Shape = store.Shape;
 const Way = store.Way;
 const testing = std.testing;
 
-const ways = [_]Way{ .in_place, .in_place_sum };
+const ways = std.enums.values(Way);
 
 /// A disk with a store on it, and the memory for it.
 const Bench = struct {
@@ -48,7 +48,8 @@ const Bench = struct {
 };
 
 fn shapeOf(way: Way) Shape {
-    return .{ .way = way, .block_sectors = 1, .files = 8, .blocks = 60, .journal = 64, .id = 7 };
+    // The log needs room to move what is still in use.
+    return .{ .way = way, .block_sectors = 1, .files = 8, .blocks = if (way == .append) 160 else 60, .journal = 64, .id = 7 };
 }
 
 fn replace(file: u32, content: []const u8) store.Change {

@@ -40,7 +40,7 @@ pub const Origin = struct { file: u32, version: u32, position: u32 };
 pub fn origin(bytes: *const [8]u8) ?Origin {
     const word = std.mem.readInt(u64, bytes, .little);
     const version: u32 = @intCast(word >> 32 & 0xffffff);
-    if (word >> 56 == 0 or version == 0) return null;
+    if (word >> 56 == 0 or word >> 56 > files + 1 or version == 0 or @as(u32, @truncate(word)) > 1 << 24) return null;
     return .{ .file = @intCast((word >> 56) - 1), .version = version, .position = @as(u32, @truncate(word)) * 8 };
 }
 

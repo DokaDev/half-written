@@ -5,4 +5,5 @@ test {
     _ = @import("changes");
     _ = @import("store_test.zig");
     _ = @import("cuts_test.zig");
+    _ = @import("life_test.zig");
 }

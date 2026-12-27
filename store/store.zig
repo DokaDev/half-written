@@ -15,13 +15,19 @@
 const std = @import("std");
 const can_leave_out = @import("options").can_leave_out;
 const layout = @import("layout.zig");
+const ring = @import("ring.zig");
 const in_place = @import("in_place.zig");
+const new_place = @import("new_place.zig");
+const journal = @import("journal.zig");
+const copy_on_write = @import("copy_on_write.zig");
+const append = @import("append.zig");
 
 pub const sector_size = layout.sector_size;
 pub const file_blocks = layout.file_blocks;
 pub const files_at_once = layout.files_at_once;
 pub const most_files = layout.most_files;
 pub const Way = layout.Way;
+pub const hasJournal = layout.hasJournal;
 pub const Shape = layout.Shape;
 const Block = layout.Block;
 const Entry = layout.Entry;
@@ -79,28 +85,40 @@ const State = enum(u8) {
 
 /// The memory of the caller. First everything that goes to the disk, in whole sectors.
 const Parts = struct {
-    /// The first is also in front of `work`, so that both can be written as one.
-    header: []Sector,
+    /// A sector for a header, and `work` behind it, so that both can be written as one.
+    record: []u8,
     /// The new blocks of a change.
     work: []u8,
     /// One block, for reading.
     spare: []u8,
-    other: []Sector,
+    other: []align(8) Sector,
     table: []Entry,
     /// Sectors of the table that are not on the disk yet as they are here.
     changed: []bool,
     blocks: []State,
+    /// Journal for everything: where in the journal the newest content of a block is, from 1. 0: it
+    /// is at its place.
+    moved: []u32,
+    /// Journals: sectors of the table that are in the journal but not at their place.
+    not_home: []bool,
+    /// New place with a checksum: which of its two places a sector of the table has.
+    copies: []u8,
 
     fn take(d: *Divider, shape: Shape) Parts {
         const table_sectors = shape.tableSectors();
+        const record = d.take(u8, sector_size + layout.files_at_once * layout.file_blocks * shape.blockSize());
+        const with_content = shape.way == .journal or shape.way == .journal_sum;
         return .{
-            .header = d.take(Sector, 1),
-            .work = d.take(u8, layout.files_at_once * layout.file_blocks * shape.blockSize()),
+            .record = record,
+            .work = if (d.memory == null) record else record[sector_size..],
             .spare = d.take(u8, shape.blockSize()),
-            .other = d.take(Sector, 2),
+            .other = @alignCast(d.take(Sector, 2)),
             .table = d.take(Entry, table_sectors * layout.entries_in_sector),
             .changed = d.take(bool, table_sectors),
             .blocks = d.take(State, if (shape.way == .append) 0 else shape.blocks),
+            .moved = d.take(u32, if (with_content) shape.blocks else 0),
+            .not_home = d.take(bool, if (layout.hasJournal(shape.way)) table_sectors else 0),
+            .copies = d.take(u8, if (shape.way == .new_place_sum) table_sectors else 0),
         };
     }
 };
@@ -126,9 +144,10 @@ pub fn format(disk: anytype, shape: Shape, memory: []align(8) u8) !void {
     try disk.wait();
 
     // Without sector 0 there is no store: that one goes first and comes back last.
+    const first = &parts.other[0];
     @memset(parts.work, 0);
-    @memset(std.mem.asBytes(&parts.header[0]), 0);
-    try disk.write(0, &parts.header[0]);
+    @memset(first, 0);
+    try disk.write(0, first);
     try disk.wait();
     try disk.flush();
     var sector = places.table;
@@ -139,10 +158,17 @@ pub fn format(disk: anytype, shape: Shape, memory: []align(8) u8) !void {
         try disk.wait();
         sector += count;
     }
+    switch (shape.way) {
+        .in_place, .in_place_sum, .new_place, .new_place_sum => {},
+        .journal, .journal_sum, .journal_entries, .journal_entries_sum => try journal.format(disk, shape, first),
+        .copy_on_write, .copy_on_write_sum => try copy_on_write.format(disk, shape, first),
+        .append => try append.format(disk, shape, first),
+    }
     try disk.wait();
     try disk.flush();
 
-    const super: *layout.Super = @ptrCast(@alignCast(&parts.header[0]));
+    @memset(first, 0);
+    const super: *layout.Super = @ptrCast(first);
     super.* = .{
         .id = shape.id,
         .way = @backingInt(shape.way),
@@ -152,7 +178,7 @@ pub fn format(disk: anytype, shape: Shape, memory: []align(8) u8) !void {
         .journal = shape.journal,
     };
     super.sum = Sum.hash(std.mem.asBytes(super));
-    try disk.write(0, &parts.header[0]);
+    try disk.write(0, first);
     try disk.wait();
     try disk.flush();
 }
@@ -189,6 +215,13 @@ pub fn Store(comptime Disk: type) type {
         /// Number of the group that the next change belongs to.
         number: u64 = 1,
         free: u32 = 0,
+        leaving: u32 = 0,
+        ring: ring.Ring = .{},
+        /// Journals: the open group as far as it is in the journal.
+        group_sectors: u32 = 0,
+        /// Copy on write: the root that counts.
+        root: u1 = 0,
+        log: append.Log = .{},
         /// There are changes since the last confirmation.
         open_group: bool = false,
         /// Writes that may not have ended.
@@ -218,10 +251,13 @@ pub fn Store(comptime Disk: type) type {
                 .left_out = left_out,
             };
             @memset(s.parts.changed, false);
-            switch (shape.way) {
-                .in_place, .in_place_sum => try in_place.open(&s),
-                else => return error.NoStore,
-            }
+            try switch (shape.way) {
+                .in_place, .in_place_sum => in_place.open(&s),
+                .new_place, .new_place_sum => new_place.open(&s),
+                .journal, .journal_sum, .journal_entries, .journal_entries_sum => journal.open(&s),
+                .copy_on_write, .copy_on_write_sum => copy_on_write.open(&s),
+                .append => append.open(&s),
+            };
             return s;
         }
 
@@ -258,35 +294,47 @@ pub fn Store(comptime Disk: type) type {
         /// `TooLarge`, `NoSuchFile`, `OutOfRange`, `SameFile` or `TooMany`, nothing was changed.
         pub fn change(s: *Self, changes: []const Change) !void {
             if (s.broken) return error.Broken;
-            var pieces: [layout.files_at_once]Piece = undefined;
-            var count: usize = 0;
-            if (changes.len > pieces.len) return error.TooMany;
-            for (changes, 0..) |one, i| {
-                for (changes[0..i]) |other| if (one.file == other.file) return error.SameFile;
-                pieces[count] = try s.plan(one) orelse continue;
-                count += 1;
-            }
-            if (count == 0) return;
-            const todo = pieces[0..count];
+            var room: [layout.files_at_once]Piece = undefined;
+            var pieces = try s.planAll(changes, &room);
+            if (pieces.len == 0) return;
             try switch (s.shape.way) {
-                .in_place, .in_place_sum => in_place.makeRoom(s, todo),
-                else => unreachable,
+                .in_place, .in_place_sum => in_place.makeRoom(s, pieces),
+                .new_place, .new_place_sum => new_place.makeRoom(s, pieces),
+                .journal, .journal_sum, .journal_entries, .journal_entries_sum => journal.makeRoom(s, pieces),
+                .copy_on_write, .copy_on_write_sum => copy_on_write.makeRoom(s, pieces),
+                .append => append.makeRoom(s, pieces),
             };
+            // Making room can move blocks and end a group.
+            pieces = try s.planAll(changes, &room);
             try s.settle();
             var used: u32 = 0;
-            var c: usize = 0;
+            var p: usize = 0;
             for (changes) |one| {
-                if (c == count or todo[c].file != one.file) continue;
-                try s.assemble(one, &todo[c], &used);
-                c += 1;
+                if (p == pieces.len or pieces[p].file != one.file) continue;
+                try s.assemble(one, &pieces[p], &used);
+                p += 1;
             }
 
             s.open_group = true;
             errdefer s.broken = true;
             try switch (s.shape.way) {
-                .in_place, .in_place_sum => in_place.change(s, todo),
-                else => unreachable,
+                .in_place, .in_place_sum => in_place.change(s, pieces),
+                .new_place, .new_place_sum => new_place.change(s, pieces),
+                .journal, .journal_sum, .journal_entries, .journal_entries_sum => journal.change(s, pieces),
+                .copy_on_write, .copy_on_write_sum => copy_on_write.change(s, pieces),
+                .append => append.change(s, pieces),
             };
+        }
+
+        fn planAll(s: *Self, changes: []const Change, room: *[layout.files_at_once]Piece) ![]Piece {
+            if (changes.len > room.len) return error.TooMany;
+            var count: usize = 0;
+            for (changes, 0..) |one, i| {
+                for (changes[0..i]) |other| if (one.file == other.file) return error.SameFile;
+                room[count] = try s.plan(one) orelse continue;
+                count += 1;
+            }
+            return room[0..count];
         }
 
         /// Returns when all changes so far are safe.
@@ -296,15 +344,18 @@ pub fn Store(comptime Disk: type) type {
             errdefer s.broken = true;
             try switch (s.shape.way) {
                 .in_place, .in_place_sum => in_place.confirm(s),
-                else => unreachable,
+                .new_place, .new_place_sum => new_place.confirm(s),
+                .journal, .journal_sum, .journal_entries, .journal_entries_sum => journal.confirm(s),
+                .copy_on_write, .copy_on_write_sum => copy_on_write.confirm(s),
+                .append => append.confirm(s),
             };
             s.open_group = false;
             s.number += 1;
             for (s.parts.blocks) |*state| {
-                if (state.* != .leaving) continue;
-                state.* = .free;
-                s.free += 1;
+                if (state.* == .leaving) state.* = .free;
             }
+            s.free += s.leaving;
+            s.leaving = 0;
         }
 
         /// Null: nothing to do.
@@ -366,8 +417,39 @@ pub fn Store(comptime Disk: type) type {
         }
 
         pub fn readBlock(s: *Self, block: Block, into: []u8) !void {
-            try s.disk.read(s.places.content + @as(u64, block.place) * s.shape.block_sectors, into);
+            if (s.shape.way == .append)
+                try ring.read(s, block.place, into)
+            else if (s.parts.moved.len > 0 and s.parts.moved[block.place] != 0)
+                try ring.read(s, s.parts.moved[block.place] - 1, into)
+            else
+                try s.disk.read(s.places.content + @as(u64, block.place) * s.shape.block_sectors, into);
             if (s.shape.way.hasSums() and Sum.hash(into) != block.sum) return error.Damaged;
+        }
+
+        /// Whether the disk has the block and its checksum is right.
+        pub fn fits(s: *Self, block: Block) !bool {
+            s.readBlock(block, s.parts.spare) catch |err| return switch (err) {
+                error.Damaged => false,
+                else => if (err == error.Unreadable) false else err,
+            };
+            return true;
+        }
+
+        /// The same for all blocks of the entries in a sector of the table that are from this group.
+        pub fn contentFits(s: *Self, sector: *align(8) const Sector, number: u64) !bool {
+            for (@as(*const [layout.entries_in_sector]Entry, @ptrCast(sector))) |*entry| {
+                if (entry.number != number) continue;
+                if (!s.canBe(entry)) return false;
+                for (entry.blocks[0..entry.count(s.shape.blockSize())]) |block| if (!try s.fits(block)) return false;
+            }
+            return true;
+        }
+
+        /// False: the disk says that it cannot read the sector. That is what is left of a write that
+        /// was cut off, where such a write is possible.
+        pub fn readIfThere(s: *Self, sector: u64, into: *Sector) !bool {
+            s.disk.read(sector, into) catch |err| return if (err == error.Unreadable) false else err;
+            return true;
         }
 
         pub fn give(s: *Self, sector: u64, from: []const u8) !void {
@@ -408,7 +490,7 @@ pub fn Store(comptime Disk: type) type {
             // In place, after a cut, two files may have the same block.
             if (s.parts.blocks[block.place] != .used) return;
             s.parts.blocks[block.place] = state;
-            s.free += @intFromBool(state == .free);
+            if (state == .free) s.free += 1 else s.leaving += 1;
         }
 
         /// Gives the new blocks of a piece to the disk, neighbours as one write.

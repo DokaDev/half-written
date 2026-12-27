@@ -5,6 +5,7 @@ const store = @import("store");
 const changes = @import("changes");
 const cuts = @import("cuts.zig");
 const model = @import("disk.zig");
+const shape = @import("cuts_test.zig").shape;
 
 const usage =
     \\cuts changes [way]     cut at every place of the changes, usual disk
@@ -21,10 +22,9 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, what, "changes")) {
         for (std.enums.values(store.Way)) |way| {
             if (wanted.len > 0 and !std.mem.eql(u8, wanted, @tagName(way))) continue;
-            if (way != .in_place and way != .in_place_sum) continue;
             for (changes.lists(512)) |list| {
                 for (std.enums.values(model.Kind)) |kind| {
-                    const plan: cuts.Plan = .{ .shape = small(way), .steps = list.steps, .kind = kind };
+                    const plan: cuts.Plan = .{ .shape = shape(way), .steps = list.steps, .kind = kind };
                     try print(out, way, list.name, kind, &try cuts.run(init.gpa, plan));
                 }
             }
@@ -33,10 +33,6 @@ pub fn main(init: std.process.Init) !void {
         try out.writeAll(usage);
     }
     try out.flush();
-}
-
-pub fn small(way: store.Way) store.Shape {
-    return .{ .way = way, .block_sectors = 1, .files = 8, .blocks = 40, .journal = 48, .id = 1 };
 }
 
 fn print(out: *std.Io.Writer, way: store.Way, list: []const u8, kind: model.Kind, totals: *const cuts.Totals) !void {

@@ -142,7 +142,7 @@ pub const Cutter = struct {
     /// Makes the changes, without any cut.
     fn record(c: *Cutter) !void {
         try store.format(&c.before, c.plan.shape, c.memory);
-        _ = try Store.open(&c.before, c.memory);
+        var s = try c.openStore(&c.before);
         // What is left out counts from the first change on, and so does a disk that forgets.
         try c.before.wait();
         try c.before.flush();
@@ -151,7 +151,7 @@ pub const Cutter = struct {
         var disk: Disk = try .init(c.gpa, c.plan.kind, @intCast(c.before.sectors()), c.contents);
         defer disk.deinit();
         try disk.copy(&c.before);
-        var s = try c.openStore(&disk);
+        s.disk = &disk;
         disk.log = &c.operations;
         disk.strict = c.plan.left_out == null;
         for (c.plan.steps) |step| {
