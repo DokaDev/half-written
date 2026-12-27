@@ -7,6 +7,9 @@ Sources, retrieved 2026-12-27. Nothing here was tried on a machine.
 | NVMe | [NVM Express Base Specification 1.4c](https://nvmexpress.org/wp-content/uploads/NVM-Express-1_4c-2021.06.28-Ratified.pdf), 2021-06-28. One document for registers, admin commands and read, write, flush. The disk of QEMU says it follows 1.4 |
 | Base 2.4 | [NVM Express Base Specification 2.4](https://nvmexpress.org/wp-content/uploads/NVM-Express-Base-Specification-Revision-2.4-Ratified-2026.07.31.pdf), 2026-07-31, the newest one |
 | NVM 1.3 | [NVM Command Set Specification 1.3](https://nvmexpress.org/wp-content/uploads/NVM-Express-NVM-Command-Set-Specification-Revision-1.3-Ratified-2026.07.31.pdf), 2026-07-31, goes with Base 2.4 |
+| ACS-3 | [ATA/ATAPI Command Set 3](https://people.freebsd.org/~imp/asiabsdcon2015/works/d2161r5-ATAATAPI_Command_Set_-_3.pdf), T13/2161-D revision 5, 2013-10-28. A copy: the links of t13.org did not answer |
+| virtio | [Virtual I/O Device 1.3](https://docs.oasis-open.org/virtio/virtio/v1.3/virtio-v1.3.html) |
+| Linux | [Linux](https://github.com/torvalds/linux/tree/a79543c10b2022bbe6bc557a4c2f945f3b959e9e), 2026-12-24 |
 | QEMU | [QEMU 10.0.13](https://github.com/qemu/qemu/tree/98f88efe8f07067667b8d9b1a5ce9551d34036c1), the commit of the tag |
 
 `§` is a section number. "Conclusion:" marks what is not a statement of a source.
@@ -302,3 +305,117 @@ Conclusion from all of the above, for one block and with a disk that keeps to th
 | completed, no flush after it | this write or an older one, back to the last one that is safe |
 | not completed, one block | this write, or what would be there without it |
 | not completed, part of a longer write than `AWUPF` | anything, or an error; in practice old or new for each block |
+
+## SATA and virtio-blk, for comparison
+
+SATA: ATA/ATAPI Command Set 3, revision 5 of 2013, not the newest one. virtio-blk: virtio 1.3, §5.2.
+
+| | NVMe | SATA | virtio-blk |
+|---|---|---|---|
+| Flush | 00h | FLUSH CACHE EXT, EAh (§7.11) | `VIRTIO_BLK_T_FLUSH` |
+| What it covers | what had completed when it was submitted | "the data in the volatile write cache" | writes that had completed when it was sent |
+| Flush while writes are under way | allowed, does not cover them | not possible with queued writes: a command that is not queued, sent while queued ones are under way, aborts all of them (§4.14.1) | allowed, does not cover them |
+| `FUA` on a write | yes | WRITE DMA FUA EXT 3Dh (§7.60), or a bit of WRITE FPDMA QUEUED (§7.61.3.2) | no |
+| Cache off | feature 06h | SET FEATURES 82h, writes the cache out first (§7.45.7) | `writeback` = 0, only if the device offers it |
+| Order between commands under way | none | not found in the text | none said |
+| Whole after a cut | writes up to `AWUPF`, at least one block | nothing found | nothing: the content is "undefined" until the write is stable |
+
+SATA:
+
+- A flush ends when the data is on the medium or with an error. It may take longer than 30 s. After an error, the address of the first sector that failed is given, and another flush goes on with the rest (§7.10, §7.11.5). Conclusion: a second flush that succeeds does not mean that everything is there. NVMe says nothing on this.
+- A disk can have 512 bytes for a sector outside and 4096 inside. Word 106 of IDENTIFY DEVICE says how many (bit 13, bits 3:0; §4.13, §7.12.7.56). A write that does not fill a whole physical sector is called unaligned (§3.1.79).
+- Searched in the text for what is left of a sector if the power fails: nothing found, neither for the sector that is written nor for its neighbours in the same physical sector. Conclusion: with 512 on 4096 a cut write of one sector can put seven others at risk that nobody wrote. A layout that is meant for all disks keeps things that must not be lost together 4096 bytes apart.
+
+virtio-blk (§5.2.6.2):
+
+- A write is volatile when it is sent, and the sectors it covers are undefined on the medium until it is stable. It becomes stable when it has completed and one of these is true: a flush was sent afterwards and has completed; or the cache was off by `writeback` = 0 for the whole time of the write; or the driver took neither the flush nor the `writeback` feature although the device offered flush.
+- A device that does not offer flush makes no promise at all.
+- By the letter this is weaker than NVMe: a completed write without a flush may leave anything, not only something older.
+- The driver may write `writeback` = 0. This does not make the earlier writes stable (§5.2.6.1).
+
+Conclusion for the way a store is written: one sector that is old or new is a promise of NVMe only. For the two others it is a habit that everything relies on. A checksum in the sector that makes a change count costs nothing and covers the difference.
+
+## Real disks
+
+### Measured
+
+| Who | What was tested | Result |
+|---|---|---|
+| [Tseng and others, DAC 2011](https://cseweb.ucsd.edu/~swanson/papers/DAC2011PowerCut.pdf) | flash chips alone, power cut during programming and erasing | Cutting while the second page of a pair of cells is written can destroy the first page, which had been written before and was finished: up to 25 % wrong bits with one chip, 50 % with another. More time before the cut does not always mean fewer errors. A page that was cut can read well at first and lose bits after 1000 reads |
+| [Zheng and others, FAST 2013](https://www.usenix.org/system/files/conference/fast13/fast13-final80.pdf) | 15 SATA and SAS SSDs of 5 makers, 2 hard disks, more than 3000 cuts, records of 4 KiB written with flushes | 13 of 15 did something unexpected. 8: writes missing or out of order. 3: records half new and half old, border at a multiple of 512, 72 times in 441 cuts. 3: wrong bits. 1: a third of the data unreachable after 8 cuts. 1: dead after 136. None: a record in the wrong place. The cheap hard disk lost writes too, the expensive one did not |
+| [The same, TOCS 2016](https://www.ece.iastate.edu/~mai/docs/papers/2016TOCS-SSDFault.pdf) | 17 SSDs, among them the 15 | 14 of 17. **A part of the missing writes came from Linux 2.6.32**, used in 2013 too, which did not always flush when it should have. 6 were tested again with the fix: 3 lost nothing any more, 3 still did, in 4 %, 32 % and 34 % of the cuts instead of 100 %, 98 % and 98 % |
+| [Ahmadian and others, 2018](https://arxiv.org/pdf/1805.00140) | 6 SATA SSDs of 3 types, voltage falling as slowly as with a real power supply | Writes that had been confirmed were lost up to 700 ms after the confirmation, "similar" with the cache of the disk turned off. Whether flushes were sent is not said |
+| [Ahmadian and others, 2019](https://arxiv.org/pdf/1912.01555) | more than 10 server SSDs in pairs, as a cache | Small writes: confirmed and missing. Above about 500 KiB: mostly half-written. The type with protection against power loss had few errors, not none |
+| [Jones, 2010](https://evan-jones.appspot.com/intel-ssd-durability.html) | 2 SSDs of one maker, one of them for consumers, and hard disks; files, `fsync`, plug pulled by hand | The one for consumers lost confirmed writes with the cache on (1 of 5 times) and also with the cache off when writes were 16 KiB (2 of 6 times). The others lost nothing |
+
+Disks with capacitors: of the 17 in the test of 2016, 5 had them. 4 of these lost no write. One still did, a few in each cut, and one of the 4 had half-written records and wrong bits. The authors conclude that a capacitor alone is not enough (§5.11 there).
+
+### Told, not published as a measurement
+
+- February 2022: one person cut the power of NVMe disks for consumers after a flush had been confirmed. [2 of the first 4 lost the data](https://www.tomshardware.com/news/sk-hynix-sabrent-rocket-ssds-data-loss), both named with model. [8 more kept it, and the 2 failed again when repeated](https://www.computerbase.de/2022-02/ssd-cache-problem-trotz-flush-droht-datenverlust-bei-stromausfall/) (in German). Known from posts and news about them; the program and the number of trials were not found.
+- Linux does not use `FUA` with SATA unless it is asked to ([libata-core.c L125-L127](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/drivers/ata/libata-core.c#L125-L127)) and has a list of disks where it is broken, among them ([libata-core.c L4521-L4524](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/drivers/ata/libata-core.c#L4521-L4524)). For NVMe there is one disk in the list, because its `FUA` is slow, not wrong ([nvme.h L196-L200](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/drivers/nvme/host/nvme.h#L196-L200), [pci.c L4534-L4535](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/drivers/nvme/host/pci.c#L4534-L4535)). The lists give no measurement.
+
+No published measurement of NVMe disks with flushes was found, and none that is newer than 2019.
+
+### What follows for the models of the plan (conclusion)
+
+- "Ignores flushes" is a real case: in every study of whole disks there is one that lost confirmed writes. Where numbers are given, a part of the writes was missing, not all since the start. A flush that keeps some of the writes is closer to that than one that keeps nothing. The model has both if any set of the writes that should be safe may be missing.
+- "One sector never mixed": all borders seen lay at multiples of 512 bytes. No half sector of 512 was reported.
+- Not in the plan and seen: old data that was safe and is damaged by a later cut (chips 2011, wrong bits and lost areas 2013). No order of writes helps against it, only a second copy or noticing it by a checksum. The ways with a checksum over the content notice it, the others hand it out.
+
+## QEMU 10.0.13
+
+Read in the source, not tried.
+
+### Its NVMe disk
+
+- `FUA` of a write is never looked at. The bit has a name in the header ([nvme.h L741](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/include/block/nvme.h#L741)) and is not used by the disk. All writes go to the block layer without a flag, [ctrl.c L1480-L1491](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/hw/nvme/ctrl.c#L1480-L1491). So a driver that relies on `FUA` gets a plain write there. **With the cache on, `FUA` promises nothing in QEMU.**
+- With the cache off, the block layer adds the flag to each write: [block-backend.c L1439-L1441](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/block/block-backend.c#L1439-L1441). What cannot do it below, gets a flush after the write instead: [io.c L1068-L1072](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/block/io.c#L1068-L1072), [io.c L1119-L1122](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/block/io.c#L1119-L1122).
+- `write-cache=on|off|auto` on the device sets the start value, [block.c L231-L249](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/hw/block/block.c#L231-L249). `auto` takes it from `cache=`. The driver can change it with feature 06h; turning it off flushes first, [ctrl.c L6662-L6676](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/hw/nvme/ctrl.c#L6662-L6676). `VWC` always says that there is a cache, [ctrl.c L8932](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/hw/nvme/ctrl.c#L8932).
+- Flush: [ctrl.c L3582-L3620](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/hw/nvme/ctrl.c#L3582-L3620). It goes to the block layer at once and does not wait for writes under way.
+- `atomic.awun`, `atomic.awupf`: numbers that Identify gives back, `awupf` becomes 0 if it is larger than `awun` ([ctrl.c L8547-L8568](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/hw/nvme/ctrl.c#L8547-L8568)). If `awun` is above 0 (with `atomic.dn=on`: `awupf`), a write of up to that size and other commands on the same blocks wait for each other ([ctrl.c L7463-L7524](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/hw/nvme/ctrl.c#L7463-L7524), [ctrl.c L7563-L7579](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/hw/nvme/ctrl.c#L7563-L7579)). Nothing is done for a failure: `awupf` is a claim, not a behaviour. With the default 0 nothing is held back.
+- Writes that are under way together are done side by side by the block layer, in any order, also on the same block.
+
+### The block layer and the file behind it
+
+- A flush waits for a flush that is running, [io.c L2981-L2991](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/block/io.c#L2981-L2991). If no write has ended since the last one, it does nothing below, [io.c L3013-L3016](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/block/io.c#L3013-L3016).
+- An ordinary file: the flush is `fdatasync`, [file-posix.c L1626-L1659](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/block/file-posix.c#L1626-L1659). After it has failed once with the page cache in use, every later flush fails, because Linux forgets the pages that could not be written.
+
+| `cache=` | Cache of the disk | Page cache of the host | Flush |
+|---|---|---|---|
+| `writeback` (default) | on | used | done |
+| `none` | on | passed by | done |
+| `writethrough` | off | used | after each write |
+| `directsync` | off | passed by | after each write |
+| `unsafe` | on | used | dropped |
+
+From the [description of the option](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/qemu-options.hx#L1616-L1635); dropping: [io.c L3008-L3011](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/block/io.c#L3008-L3011), [io.c L1064-L1066](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/block/io.c#L1064-L1066).
+
+Conclusion, what is left if
+
+- only QEMU ends (killed, crashed): every write that had been handed to the host, flushed or not, in all modes. A missing flush does not show. The caches differ only if the host itself stops.
+- QEMU is killed during a write: Linux looks for a fatal signal between two pieces of one write ([filemap.c L4405-L4414](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/mm/filemap.c#L4405-L4414), [buffered-io.c L1059-L1060](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/fs/iomap/buffered-io.c#L1059-L1060)). A write longer than a page can stay half done. The size of the pieces is chosen by the file system of the host, so it may never be seen. Read in Linux at the commit linked, not in the kernel of the host.
+
+### blklogwrites
+
+A filter of the block layer that passes writes on to one file and records them in another. The format is the one of dm-log-writes in Linux: [blklogwrites.c L23-L52](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/block/blklogwrites.c#L23-L52). All numbers little-endian.
+
+| Where | What |
+|---|---|
+| sector 0 of the log | magic 6a736677736872h (8 bytes), version 1 (8), number of entries (8), sector size of the log (4), rest 0 |
+| from sector 1 | entries, one after another |
+| an entry | one sector: first sector (8), number of sectors (8), flags (8), `data_len` (8, always 0 here), rest 0; then the data |
+| flags | 1 flush, 2 `FUA`, 4 discard, 8 mark |
+
+- Sectors are counted in the sector size of the log, 512 unless `log-sector-size` says otherwise.
+- A flush has 0 sectors and no data. A discard has a number of sectors and no data. A write of zeroes is recorded with its zeroes.
+- Flags 2 and 8 are never written by QEMU: a write always gets 0, [blklogwrites.c L550-L573](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/block/blklogwrites.c#L550-L573). With the cache off, a write shows as a write and a flush after it.
+- **First the write to the file, then the entry**, [blklogwrites.c L511-L512](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/block/blklogwrites.c#L511-L512). The place in the log is given at that moment, [blklogwrites.c L373-L384](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/block/blklogwrites.c#L373-L384). The disk reports the completion only when both are done. So the log is in the order in which the writes ended, and everything the driver saw completed is in it.
+- **A flush gets its entry when it has ended.** A write that ends while the flush is running stands before it in the log, although the flush does not cover it. A driver that does not wait before the flush cannot be found out from the log alone. The trace events of the disk show the order of sending and completing: `pci_nvme_write`, `pci_nvme_flush_ns`, `pci_nvme_enqueue_req_completion` ([trace-events L13-L17](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/hw/nvme/trace-events#L13-L17), [trace-events L87](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/hw/nvme/trace-events#L87)).
+- dm-log-writes itself does this differently. A flush takes along the writes that had ended when it was sent, [dm-log-writes.c L721-L728](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/drivers/md/dm-log-writes.c#L721-L728), and they are logged when it has ended; a write that ended later comes after it. Its [description](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/Documentation/admin-guide/device-mapper/log-writes.rst) names the finding of missing waits as the reason.
+- The number of entries in sector 0 is written at a flush and every 4096 entries, [blklogwrites.c L402-L405](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/block/blklogwrites.c#L402-L405). If QEMU is killed, later entries are in the file and not in the number. `log-super-update-interval=1` writes it each time.
+- A flush without a write since the last one is not recorded (see above). With `cache.no-flush=on` for the filter no flush is.
+- The data is taken from the memory of the guest a second time for the log. A driver that changes a buffer before the completion can get different content in the file and in the log.
+- One NVMe write is normally one entry. The disk may split it if the memory cannot be mapped in one go, [dma-helpers.c L134-L183](https://github.com/qemu/qemu/blob/98f88efe8f07067667b8d9b1a5ce9551d34036c1/system/dma-helpers.c#L134-L183).
+
+What a log can be used for (conclusion): the state after n entries is one possible state after a cut, the one of a disk that writes in order. The others are made by leaving out entries that no later flush covers, with the order from the trace to know which those are.
