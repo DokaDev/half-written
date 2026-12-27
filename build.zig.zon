@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+.{
+    .name = .half_written,
+    .version = "0.1.0",
+    .fingerprint = 0x52571b720a6a4c2b,
+    // Advisory only in Zig 0.17.1; build.zig enforces the exact version.
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "store",
+        "tests",
+        "LICENSE",
+    },
+}
