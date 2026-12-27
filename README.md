@@ -17,7 +17,7 @@ The same changes of the same files, written in several ways, and the power cut a
 - What does each way take: writes, bytes, flushes, reads at the next start?
 - What is left if the disk does not keep its promises?
 
-Not looked at: directories and rights, disks that wear out or lose old data, several disks, several writers at once, encryption.
+Not looked at: directories and rights, disks that wear out, several disks, several writers at once, encryption.
 
 ## Known before the start
 
