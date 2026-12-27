@@ -56,3 +56,6 @@ jobs:
 
       - name: What the driver sent and what QEMU recorded
         run: tools/boot.sh tcg 256 record
+
+      - name: The store on the disk of the machine and on the model
+        run: tools/boot.sh tcg 256 "store in_place_sum 1 40 48 single"
