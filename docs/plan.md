@@ -64,8 +64,8 @@ What comes out is sorted: right, older than confirmed, wrong and noticed, wrong 
 
 - **Model**: at every place between two writes. At each place with n sectors that are not safe, all 2^n combinations if n is small enough; otherwise all that differ in at most a few sectors from "nothing of it" and from "all of it", and random ones from fixed seeds. The number of cuts and the number of possible ones are printed. "All" is said only where it was all.
 - **Repair**: the same cuts once more in the writes of the repair.
-- **Machine, afterwards**: QEMU records the writes and flushes of the driver. They have to be the ones the model has seen. From the record a disk is made for each cut, the kernel starts with it, repairs, and reports the files. The result has to be the one of the model.
-- **Machine, really**: QEMU is ended from outside at any moment, and the kernel starts again with what is there. This cuts between writes only, because what QEMU has written stays with the host.
+- **Machine, afterwards**: QEMU records the writes and flushes of the driver. They have to be the ones the model has seen. The record shows a write that ended while a flush was running before that flush, although the flush does not cover it, so the driver also writes down itself what it sent and when it collected the end of it. From the record a disk is made for each cut, the kernel starts with it, repairs, and reports the files. The result has to be the one of the model.
+- **Machine, really**: QEMU is ended from outside at any moment, and the kernel starts again with what is there. What QEMU has written stays with the host, so this cuts between writes, or inside one that is longer than a page.
 
 ## Left out on purpose
 
