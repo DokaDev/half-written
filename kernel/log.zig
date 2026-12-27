@@ -6,10 +6,15 @@
 const std = @import("std");
 const serial = @import("serial.zig");
 
-const Event = union(enum) {
+pub const Event = union(enum) {
     write: struct { number: u32, sector: u64, sectors: u32, crc: u32, through: bool },
     flush: u32,
     end: u32,
+    /// A wait has returned.
+    wait,
+    /// Of the list of changes: this one begins, all up to this one are confirmed.
+    change: u32,
+    confirmed: u32,
 };
 
 pub const Log = struct {
@@ -42,11 +47,7 @@ pub const Log = struct {
         return self.number;
     }
 
-    pub fn end(self: *Log, number: u32) void {
-        self.add(.{ .end = number });
-    }
-
-    fn add(self: *Log, event: Event) void {
+    pub fn add(self: *Log, event: Event) void {
         self.events[self.count] = event;
         self.count += 1;
     }
@@ -58,6 +59,9 @@ pub const Log = struct {
             }),
             .flush => |number| serial.print("LOG {d} flush\n", .{number}),
             .end => |number| serial.print("LOG {d} end\n", .{number}),
+            .wait => serial.print("LOG wait\n", .{}),
+            .change => |number| serial.print("LOG change {d}\n", .{number}),
+            .confirmed => |number| serial.print("LOG confirmed {d}\n", .{number}),
         };
     }
 };

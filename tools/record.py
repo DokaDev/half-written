@@ -3,13 +3,16 @@
 """The record that QEMU (blklogwrites) makes of an NVMe disk.
 
 record.py list RECORD                   print it
-record.py compare RECORD SERIAL DISK    compare it with the log of the driver in the serial output, and
-                                        with what is on the disk afterwards
+record.py compare RECORD SERIAL DISK [MODEL]
+    compare it with the log of the driver in the serial output, and with what is on the disk afterwards.
+    MODEL is what build/kernel/bin/model has printed for the same changes: the driver has to have been told
+    exactly the same in the same order, and the files have to be the same.
 
 An entry stands in the record when its write or flush has ended, so the order is the one in which they
 have ended for QEMU. The number of entries in sector 0 is only written at a flush.
 """
 import collections
+import itertools
 import pathlib
 import re
 import struct
@@ -53,18 +56,37 @@ class Command:
 
 
 def read_log(text):
-    commands = []
-    lines = [line.split() for line in re.findall(r"^LOG (.*?)\r?$", text, re.M)]
-    for place, (number, kind, *rest) in enumerate(lines):
-        if kind == "end":
-            commands[int(number)].ended = place
+    """All commands, and the log in the words of the model."""
+    commands, told = [], []
+    for place, line in enumerate(re.findall(r"^LOG (.*?)\r?$", text, re.M)):
+        words = line.split()
+        if words[0] == "wait":
+            if any(command.ended is None for command in commands):
+                raise Bad(f"a wait returned before the end of everything, line {place} of the log")
+            told.append("wait")
+        elif words[0] in ("change", "confirmed"):
+            told.append(line)
+        elif words[1] == "end":
+            commands[int(words[0])].ended = place
         else:
+            number, kind, *rest = words
             if int(number) != len(commands):
                 raise Bad(f"command {number} of the driver's log is out of order")
             commands.append(Command(place, (int(rest[0]), int(rest[1]), int(rest[2], 16)) if kind == "write" else None))
-    if any(command.ended is None for command in commands):
+            told.append(" ".join(words[1:]))
+    if not commands or any(command.ended is None for command in commands):
         raise Bad("the driver has not collected the end of everything")
-    return commands
+    return commands, told
+
+
+def compare_with_model(told, text, model):
+    told = told + [line for line in re.findall(r"^((?:FILE|OPEN) .*?)\r?$", text, re.M)]
+    expected = model.read_text().splitlines()
+    for place, (one, other) in enumerate(itertools.zip_longest(told, expected)):
+        if one != other:
+            raise Bad(f"line {place}: the kernel has {one}, the model has {other}")
+    kinds = collections.Counter(line.split()[0] for line in told)
+    print("the same as the model: " + ", ".join(f"{count} {kind}" for kind, count in kinds.items()))
 
 
 def match(entries, commands):
@@ -118,7 +140,7 @@ def match(entries, commands):
 def check_order(commands, found):
     """What had ended before something else was sent stands before it."""
     here = sorted((place, number) for number, place in enumerate(found) if place is not None)
-    earliest_end = len(commands) * 2
+    earliest_end = float("inf")
     for place, number in reversed(here):
         if earliest_end < commands[number].sent:
             raise Bad(f"command {number} was sent after the end of one that stands behind it in the record")
@@ -129,16 +151,19 @@ def describe(write):
     return f"write {write[0]} {write[1]} {write[2]:08x}"
 
 
-def compare(record, serial, disk):
+def compare(record, serial, disk, model=None):
     data = record.read_bytes()
     entries, counted = read(data)
     text = serial.read_text("ascii", "replace")
-    commands = read_log(text)
+    commands, told = read_log(text)
     found, extra = match(entries, commands)
     check_order(commands, found)
 
     print(f"record: {len(entries)} entries, {counted} of them counted in sector 0")
     parts = [(int(first), name) for first, name in re.findall(r"^PART from (\d+): (.*?)\r?$", text, re.M)]
+    if model:
+        compare_with_model(told, text, model)
+        parts = [(0, "all")]
     print("sent                      in the record                                     collected by the driver")
     print("commands writes flushes   flushes  writes before an    writes before a flush  before the end of")
     print("                                   earlier sent one    sent before their end  such a flush")
@@ -175,7 +200,7 @@ def main(arguments):
         if len(arguments) == 2 and arguments[0] == "list":
             for number, entry in enumerate(read(pathlib.Path(arguments[1]).read_bytes())[0]):
                 print(number, describe(entry) if entry else "flush")
-        elif len(arguments) == 4 and arguments[0] == "compare":
+        elif len(arguments) in (4, 5) and arguments[0] == "compare":
             compare(*map(pathlib.Path, arguments[1:]))
         else:
             sys.exit(__doc__)

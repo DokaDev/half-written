@@ -11,6 +11,7 @@ comptime {
 }
 
 pub fn build(b: *std.Build) void {
+    const repository = b.dependency("half_written", .{});
     const x86 = std.Target.x86;
     const module = b.createModule(.{
         .root_source_file = b.path("main.zig"),
@@ -32,12 +33,13 @@ pub fn build(b: *std.Build) void {
         .stack_check = false,
         .stack_protector = false,
         .unwind_tables = .none,
-        .imports = &.{.{
-            .name = "boot_info",
-            .module = b.createModule(.{
+        .imports = &.{
+            .{ .name = "boot_info", .module = b.createModule(.{
                 .root_source_file = b.dependency("first_light", .{}).path("common/boot_info.zig"),
-            }),
-        }},
+            }) },
+            .{ .name = "store", .module = repository.module("store") },
+            .{ .name = "changes", .module = repository.module("changes") },
+        },
     });
     module.addAssemblyFile(b.path("entry.S"));
 
@@ -52,4 +54,16 @@ pub fn build(b: *std.Build) void {
     kernel.link_z_max_page_size = 4096;
     kernel.setLinkerScript(b.path("linker.ld"));
     b.installArtifact(kernel);
+
+    // The same store and the same code around it on this machine, with a disk in memory.
+    b.installArtifact(b.addExecutable(.{ .name = "model", .root_module = b.createModule(.{
+        .root_source_file = b.path("model.zig"),
+        .target = b.graph.host,
+        .optimize = .safe,
+        .imports = &.{
+            .{ .name = "store", .module = repository.module("store") },
+            .{ .name = "changes", .module = repository.module("changes") },
+            .{ .name = "disk", .module = b.createModule(.{ .root_source_file = repository.path("tests/disk.zig") }) },
+        },
+    }) }));
 }

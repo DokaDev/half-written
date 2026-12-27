@@ -12,6 +12,7 @@ const nvme = @import("nvme.zig");
 const order = @import("order.zig");
 const record_test = @import("record_test.zig");
 const serial = @import("serial.zig");
+const task = @import("task.zig");
 
 pub const panic = std.debug.FullPanic(struct {
     fn panic(message: []const u8, return_address: ?usize) noreturn {
@@ -19,7 +20,7 @@ pub const panic = std.debug.FullPanic(struct {
     }
 }.panic);
 
-const Run = enum { start, @"page-fault", driver, record };
+const Run = enum { start, @"page-fault", driver, record, store };
 
 export fn kernel_main(info: *const boot.BootInfo) callconv(.c) noreturn {
     exceptions.install();
@@ -33,7 +34,8 @@ export fn kernel_main(info: *const boot.BootInfo) callconv(.c) noreturn {
     clock.init();
 
     const text = order.read() orelse fail.stop("no order", .{});
-    const run = std.meta.stringToEnum(Run, text) orelse fail.stop("unknown order: {s}", .{text});
+    var words = std.mem.tokenizeScalar(u8, text, ' ');
+    const run = std.meta.stringToEnum(Run, words.next() orelse "") orelse fail.stop("unknown order: {s}", .{text});
     serial.print("RUN {s}\n", .{text});
     switch (run) {
         .start => {},
@@ -46,6 +48,7 @@ export fn kernel_main(info: *const boot.BootInfo) callconv(.c) noreturn {
             record_test.run(&disk) catch |failure| fail.stop("record: {s}", .{@errorName(failure)});
             log.print();
         },
+        .store => makeStore(task.Task.parse(&words) orelse fail.stop("unknown order: {s}", .{text})),
     }
     serial.print("DONE {s}\n", .{text});
     cpu.exit(.success);
@@ -66,3 +69,26 @@ fn startDisk() *nvme.Disk {
     });
     return &disk;
 }
+
+var room: task.Room = undefined;
+
+fn makeStore(what: task.Task) void {
+    log.start();
+    startDisk().log = &log;
+    task.make(&disk, what, &room, Watcher) catch |failure| fail.stop("store: {s}", .{@errorName(failure)});
+    disk.log = null;
+    task.report(&disk, &room, serial) catch |failure| fail.stop("report: {s}", .{@errorName(failure)});
+    log.print();
+}
+
+const Watcher = struct {
+    pub fn begins(change: u32) void {
+        log.add(.{ .change = change });
+    }
+
+    /// Also printed at once: this is what is known of a run that is cut off.
+    pub fn confirmed(change: u32) void {
+        log.add(.{ .confirmed = change });
+        serial.print("CONFIRMED {d}\n", .{change});
+    }
+};

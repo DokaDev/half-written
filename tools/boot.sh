@@ -8,6 +8,9 @@
 #     driver       tries of the driver for the NVMe disk
 #     record       writes and flushes in several ways; what the driver has sent is compared with what
 #                  QEMU has recorded
+#     "store WAY BLOCK_SECTORS BLOCKS JOURNAL LIST", as in "store in_place 1 40 48 single"
+#                  makes a store and the changes of a list of tests/changes.zig; also compared with
+#                  what the model of a disk is told for the same
 # Runs on the host. Exit status 0 only if the kernel reported success and the comparison found no
 # difference. Leaves boot.log, nvme.img and for a record nvme.record in build/. BOOT_LIMIT changes the
 # limit in time, in seconds, NVME_OPTIONS is passed on to tools/qemu.sh.
@@ -27,7 +30,7 @@ fi
 
 mkdir -p "$root/build"
 record=""
-[ "$run" != record ] || record=build/nvme.record
+case $run in record | store*) record=build/nvme.record ;; esac
 status=0
 # shellcheck disable=SC2016
 "$root/dev" sh -c 'tools/build.sh >&2 || exit 1
@@ -41,6 +44,11 @@ if [ "$status" -ne 33 ]; then
     echo "boot.sh: the machine ended with status $status, 33 is success" >&2
     exit 1
 fi
-if [ -n "$record" ]; then
-    "$root/dev" tools/record.py compare "$record" build/boot.log build/nvme.img
-fi
+case $run in
+    record) "$root/dev" tools/record.py compare "$record" build/boot.log build/nvme.img ;;
+    store*)
+        # shellcheck disable=SC2016
+        "$root/dev" sh -c 'build/kernel/bin/model make $1 >build/model.list &&
+            tools/record.py compare build/nvme.record build/boot.log build/nvme.img build/model.list' \
+            sh "${run#store }" ;;
+esac

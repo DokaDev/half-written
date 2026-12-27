@@ -132,6 +132,7 @@ pub const Disk = struct {
     /// Returns when every write given so far has ended.
     pub fn wait(self: *Disk) Error!void {
         while (!self.io.isEmpty()) try self.next();
+        if (self.log) |log| log.add(.wait);
         defer self.write_error = null;
         if (self.write_error) |failure| return failure;
     }
@@ -167,7 +168,7 @@ pub const Disk = struct {
             self.stopped = true;
             return failure;
         };
-        if (self.numbers[ended.id]) |number| self.log.?.end(number);
+        if (self.numbers[ended.id]) |number| self.log.?.add(.{ .end = number });
         self.numbers[ended.id] = null;
         switch (self.uses[ended.id]) {
             .asked => self.uses[ended.id] = .{ .ended = ended.status },
