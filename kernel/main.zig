@@ -20,7 +20,7 @@ pub const panic = std.debug.FullPanic(struct {
     }
 }.panic);
 
-const Run = enum { start, @"page-fault", driver, record, store };
+const Run = enum { start, @"page-fault", driver, record, store, check };
 
 export fn kernel_main(info: *const boot.BootInfo) callconv(.c) noreturn {
     exceptions.install();
@@ -48,6 +48,10 @@ export fn kernel_main(info: *const boot.BootInfo) callconv(.c) noreturn {
             record_test.run(&disk) catch |failure| fail.stop("record: {s}", .{@errorName(failure)});
             log.print();
         },
+        .check => checkCuts(
+            task.number(&words) orelse fail.stop("unknown order: {s}", .{text}),
+            task.number(&words) orelse fail.stop("unknown order: {s}", .{text}),
+        ),
         .store => makeStore(task.Task.parse(&words) orelse fail.stop("unknown order: {s}", .{text})),
     }
     serial.print("DONE {s}\n", .{text});
@@ -77,7 +81,7 @@ fn makeStore(what: task.Task) void {
     startDisk().log = &log;
     task.make(&disk, what, &room, Watcher) catch |failure| fail.stop("store: {s}", .{@errorName(failure)});
     disk.log = null;
-    task.report(&disk, &room, serial) catch |failure| fail.stop("report: {s}", .{@errorName(failure)});
+    _ = task.report(&disk, &room, serial);
     log.print();
 }
 
@@ -90,5 +94,47 @@ const Watcher = struct {
     pub fn confirmed(change: u32) void {
         log.add(.{ .confirmed = change });
         serial.print("CONFIRMED {d}\n", .{change});
+    }
+};
+
+/// Many small disks behind each other on the large one, each as a cut has left it.
+fn checkCuts(count: u32, sectors: u32) void {
+    const whole = startDisk();
+    if (@as(u64, count) * sectors > whole.sectors()) fail.stop("the disk is too small", .{});
+    for (0..count) |i| {
+        serial.print("CUT {d}\n", .{i});
+        var part: Part = .{ .whole = whole, .first = i * sectors, .count = sectors };
+        task.check(&part, &room, serial);
+    }
+}
+
+const Part = struct {
+    whole: *nvme.Disk,
+    first: u64,
+    count: u64,
+
+    pub fn sectors(self: *const Part) u64 {
+        return self.count;
+    }
+
+    pub fn read(self: *Part, sector: u64, into: []u8) !void {
+        try self.whole.read(try self.place(sector, into.len), into);
+    }
+
+    pub fn write(self: *Part, sector: u64, from: []const u8) !void {
+        try self.whole.write(try self.place(sector, from.len), from);
+    }
+
+    pub fn wait(self: *Part) !void {
+        try self.whole.wait();
+    }
+
+    pub fn flush(self: *Part) !void {
+        try self.whole.flush();
+    }
+
+    fn place(self: *const Part, sector: u64, bytes: usize) !u64 {
+        if (sector > self.count or bytes / nvme.sector_size > self.count - sector) return error.OutOfRange;
+        return self.first + sector;
     }
 };

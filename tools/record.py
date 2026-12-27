@@ -56,8 +56,8 @@ class Command:
 
 
 def read_log(text):
-    """All commands, and the log in the words of the model."""
-    commands, told = [], []
+    """All commands, the log in the words of the model, and where in it changes begin and are confirmed."""
+    commands, told, marks = [], [], []
     for place, line in enumerate(re.findall(r"^LOG (.*?)\r?$", text, re.M)):
         words = line.split()
         if words[0] == "wait":
@@ -66,6 +66,7 @@ def read_log(text):
             told.append("wait")
         elif words[0] in ("change", "confirmed"):
             told.append(line)
+            marks.append((place, words[0], int(words[1])))
         elif words[1] == "end":
             commands[int(words[0])].ended = place
         else:
@@ -76,7 +77,7 @@ def read_log(text):
             told.append(" ".join(words[1:]))
     if not commands or any(command.ended is None for command in commands):
         raise Bad("the driver has not collected the end of everything")
-    return commands, told
+    return commands, told, marks
 
 
 def compare_with_model(told, text, model):
@@ -155,7 +156,7 @@ def compare(record, serial, disk, model=None):
     data = record.read_bytes()
     entries, counted = read(data)
     text = serial.read_text("ascii", "replace")
-    commands, told = read_log(text)
+    commands, told, _ = read_log(text)
     found, extra = match(entries, commands)
     check_order(commands, found)
 

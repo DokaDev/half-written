@@ -6,7 +6,7 @@ const changes = @import("changes");
 const store = @import("store");
 
 /// Of the list of changes and one more.
-const files = changes.files + 1;
+pub const files = changes.files + 1;
 
 pub const Task = struct {
     shape: store.Shape,
@@ -80,11 +80,25 @@ fn makeChange(s: anytype, ops: []const changes.Op, version: u32, buffer: []u8) !
     try s.change(list[0..ops.len]);
 }
 
-/// Opens the store, which repairs it, and reads every file.
-pub fn report(disk: anytype, room: *Room, out: anytype) !void {
+/// What a start after a cut finds, whether the next change works, and what the start after that finds.
+pub fn check(disk: anytype, room: *Room, out: anytype) void {
+    if (!report(disk, room, out)) return;
+    next(disk, room) catch |failure| out.print("NEXT {s}\n", .{@errorName(failure)});
+    _ = report(disk, room, out);
+}
+
+/// The file that is in no list, with a version that is in none.
+fn next(disk: anytype, room: *Room) !void {
+    var s = try store.Store(@TypeOf(disk.*)).open(disk, &room.store);
+    try makeChange(&s, &.{.{ .file = files - 1, .what = .replace, .length = 700 }}, 1000, &room.content);
+    try s.confirm();
+}
+
+/// Opens the store, which repairs it, and reads every file. False if there is no store.
+pub fn report(disk: anytype, room: *Room, out: anytype) bool {
     var s = store.Store(@TypeOf(disk.*)).open(disk, &room.store) catch |failure| {
         out.print("OPEN {s}\n", .{@errorName(failure)});
-        return;
+        return false;
     };
     for (0..files) |file| {
         const content = read(&s, @intCast(file), &room.content) catch |failure| {
@@ -96,6 +110,7 @@ pub fn report(disk: anytype, room: *Room, out: anytype) !void {
         };
         out.print("FILE {d} {d} {x:0>8}\n", .{ file, content.len, std.hash.Crc32.hash(content) });
     }
+    return true;
 }
 
 fn read(s: anytype, file: u32, buffer: []u8) !?[]const u8 {

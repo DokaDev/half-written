@@ -64,6 +64,10 @@ pub fn build(b: *std.Build) void {
             .{ .name = "store", .module = repository.module("store") },
             .{ .name = "changes", .module = repository.module("changes") },
             .{ .name = "disk", .module = b.createModule(.{ .root_source_file = repository.path("tests/disk.zig") }) },
+            .{ .name = "history", .module = b.createModule(.{
+                .root_source_file = repository.path("tests/history.zig"),
+                .imports = &.{.{ .name = "changes", .module = repository.module("changes") }},
+            }) },
         },
     }) }));
 }
