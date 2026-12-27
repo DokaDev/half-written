@@ -14,12 +14,14 @@ The files have numbers in place of names. The size of a file and the place of it
 |---|---|
 | in order | all writes up to some point, nothing after it |
 | usual | a write is safe once a flush that was sent after its end has ended. Of all others any sector may be there or not, whatever the order was. One sector is old or new, never mixed |
-| no whole sectors | as usual, and the sectors that were being written may be mixed, or give an error when read |
+| no whole writes | as usual, but the sectors of a longer write that had not ended may be mixed, or give an error when read |
 | ignores flushes | as usual, but a flush keeps nothing |
 
 "Usual" is what the ways of writing are made for. The first is what one sees if only the machine is stopped and not the disk. The last two are there to see what breaks.
 
-The manuals and what is known of real disks: `disk-rules.md`, to be written.
+NVMe promises "old or new" only for a write of as many blocks as the disk names, one with the disk of QEMU. What is left of a longer write that was cut off is not said, "each sector old or new" is only the usual reading. So the sector that makes a change count is always a write of its own.
+
+What a disk promises and how it is driven: [disk-rules.md](disk-rules.md).
 
 ## Ways to write
 
