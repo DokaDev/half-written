@@ -37,7 +37,12 @@ What a disk promises and how it is driven: [disk-rules.md](disk-rules.md).
 | copy on write | new blocks, new blocks for all that leads to them, flush, then one of two root sectors in turn | the root sector is written |
 | only append | content and entry at the end of one long log, the latest one counts | its checksum fits |
 
-Where a flush could be replaced by a checksum over what was to be flushed, both forms exist.
+Where a flush could be replaced by a checksum over what was to be flushed, both forms exist. In the journal for the entries this means a checksum over the content too: one over the journal alone does not say whether the content is there.
+
+Two rules that are easy to forget, both found in [other systems](existing-systems.md):
+
+- Before the space of a journal is used again, what was copied from it to its place has to be flushed.
+- A block that has become free is not used before the change that freed it is confirmed. With two roots the older one then leads to blocks that are written over; one change later it does not. Both forms are tried.
 
 ## Changes
 
@@ -64,8 +69,10 @@ What comes out is sorted: right, older than confirmed, wrong and noticed, wrong 
 
 ## Where the power is cut
 
-- **Model**: at every place between two writes. At each place with n sectors that are not safe, all 2^n combinations if n is small enough; otherwise all that differ in at most a few sectors from "nothing of it" and from "all of it", and random ones from fixed seeds. The number of cuts and the number of possible ones are printed. "All" is said only where it was all.
+- **Model**: at every place between two writes. A sector that is not safe has as many possible contents as it was written since the last flush, and the one before. All combinations of these over all sectors, if there are few enough; otherwise all that differ in at most a few sectors from "nothing of it" and from "all of it", and random ones from fixed seeds. The number of cuts and the number of possible ones are printed. "All" is said only where it was all.
 - **Repair**: the same cuts once more in the writes of the repair.
+- **After the repair**: one more change, shorter than the one that was cut, and cut as well. What is left of the old end of a journal or a log must not join what is new.
+- **Short sequences**: all sequences of two and of three changes from a small set, in place of a list that somebody thought of.
 - **Machine, afterwards**: QEMU records the writes and flushes of the driver. They have to be the ones the model has seen. The record shows a write that ended while a flush was running before that flush, although the flush does not cover it, so the driver also writes down itself what it sent and when it collected the end of it. From the record a disk is made for each cut, the kernel starts with it, repairs, and reports the files. The result has to be the one of the model.
 - **Machine, really**: QEMU is ended from outside at any moment, and the kernel starts again with what is there. What QEMU has written stays with the host, so this cuts between writes, or inside one that is longer than a page.
 
