@@ -6,9 +6,11 @@ const cpu = @import("cpu.zig");
 const disk_test = @import("disk_test.zig");
 const exceptions = @import("exceptions.zig");
 const fail = @import("fail.zig");
+const Log = @import("log.zig").Log;
 const memory = @import("memory.zig");
 const nvme = @import("nvme.zig");
 const order = @import("order.zig");
+const record_test = @import("record_test.zig");
 const serial = @import("serial.zig");
 
 pub const panic = std.debug.FullPanic(struct {
@@ -17,7 +19,7 @@ pub const panic = std.debug.FullPanic(struct {
     }
 }.panic);
 
-const Run = enum { start, @"page-fault", driver };
+const Run = enum { start, @"page-fault", driver, record };
 
 export fn kernel_main(info: *const boot.BootInfo) callconv(.c) noreturn {
     exceptions.install();
@@ -38,12 +40,19 @@ export fn kernel_main(info: *const boot.BootInfo) callconv(.c) noreturn {
         // Shows that a fault is reported and that the run counts as failed.
         .@"page-fault" => @as(*volatile u8, @ptrFromInt(0xffff_f000_0000_0000)).* = 0,
         .driver => disk_test.run(startDisk()) catch |failure| fail.stop("driver: {s}", .{@errorName(failure)}),
+        .record => {
+            log.start();
+            startDisk().log = &log;
+            record_test.run(&disk) catch |failure| fail.stop("record: {s}", .{@errorName(failure)});
+            log.print();
+        },
     }
     serial.print("DONE {s}\n", .{text});
     cpu.exit(.success);
 }
 
 var disk: nvme.Disk = undefined;
+var log: Log = undefined;
 
 fn startDisk() *nvme.Disk {
     disk = nvme.start() catch |failure| fail.stop("disk: {s}", .{@errorName(failure)});

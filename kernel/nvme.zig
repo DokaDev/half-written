@@ -4,6 +4,7 @@
 const std = @import("std");
 const clock = @import("clock.zig");
 const cpu = @import("cpu.zig");
+const Log = @import("log.zig").Log;
 const memory = @import("memory.zig");
 const pci = @import("pci.zig");
 const queue = @import("queue.zig");
@@ -79,6 +80,9 @@ pub const Disk = struct {
     write_error: ?Error = null,
     last_status: u15 = 0,
     stopped: bool = false,
+    log: ?*Log = null,
+    /// By identifier: the number in the log. None for a read.
+    numbers: [queue.most_under_way]?u32 = @splat(null),
 
     pub fn sectors(self: *const Disk) u64 {
         return self.size;
@@ -100,13 +104,27 @@ pub const Disk = struct {
     /// Gives the data to the disk. It must not change before the next `wait`, which also reports the
     /// errors.
     pub fn write(self: *Disk, sector: u64, from: []const u8) Error!void {
+        try self.give(sector, from, false);
+    }
+
+    /// The same with the bit that asks the disk to report the end only when the data is there to stay
+    /// (FUA, 6.15). Only for the comparison with the record: the disk of QEMU does not look at it.
+    pub fn writeThrough(self: *Disk, sector: u64, from: []const u8) Error!void {
+        try self.give(sector, from, true);
+    }
+
+    fn give(self: *Disk, sector: u64, from: []const u8, through: bool) Error!void {
         try checkBuffer(from);
         var done: usize = 0;
         while (done < from.len) {
             const piece = from[done..][0..@min(from.len - done, self.facts.largest_transfer)];
+            const start_sector = sector +| done / sector_size;
             const id = try self.place();
+            var command = try transfer(id, .write, start_sector, piece);
+            if (through) command.words[2] |= 1 << 30;
+            if (self.log) |log| self.numbers[id] = log.write(start_sector, piece, through);
             self.uses[id] = .write;
-            self.io.submit(id, try transfer(id, .write, sector +| done / sector_size, piece));
+            self.io.submit(id, command);
             done += piece.len;
         }
     }
@@ -121,7 +139,9 @@ pub const Disk = struct {
     /// Covers only writes that had ended when it was sent (6.8). Whoever wants to be sure of a write calls
     /// `wait` before.
     pub fn flush(self: *Disk) Error!void {
-        try self.finish(try self.place(), .{ .opcode = 0x00, .namespace = 1 });
+        const id = try self.place();
+        if (self.log) |log| self.numbers[id] = log.flush();
+        try self.finish(id, .{ .opcode = 0x00, .namespace = 1 });
     }
 
     /// A free identifier. Waits for the end of any command if there is none.
@@ -147,6 +167,8 @@ pub const Disk = struct {
             self.stopped = true;
             return failure;
         };
+        if (self.numbers[ended.id]) |number| self.log.?.end(number);
+        self.numbers[ended.id] = null;
         switch (self.uses[ended.id]) {
             .asked => self.uses[ended.id] = .{ .ended = ended.status },
             .write => self.check(ended.status) catch |failure| {

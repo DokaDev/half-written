@@ -6,8 +6,11 @@
 #     start        starts and ends
 #     page-fault   ends in the report of a page fault
 #     driver       tries of the driver for the NVMe disk
-# Runs on the host. Exit status 0 only if the kernel reported success. Leaves boot.log and nvme.img in
-# build/. BOOT_LIMIT changes the limit in time, in seconds, NVME_OPTIONS is passed on to tools/qemu.sh.
+#     record       writes and flushes in several ways; what the driver has sent is compared with what
+#                  QEMU has recorded
+# Runs on the host. Exit status 0 only if the kernel reported success and the comparison found no
+# difference. Leaves boot.log, nvme.img and for a record nvme.record in build/. BOOT_LIMIT changes the
+# limit in time, in seconds, NVME_OPTIONS is passed on to tools/qemu.sh.
 set -eu
 accel=${1:-kvm} memory=${2:-256} run=${3:-driver}
 case $accel in
@@ -23,16 +26,21 @@ if [ ! -e "$root/first-light/dev" ]; then
 fi
 
 mkdir -p "$root/build"
+record=""
+[ "$run" != record ] || record=build/nvme.record
 status=0
 # shellcheck disable=SC2016
 "$root/dev" sh -c 'tools/build.sh >&2 || exit 1
-    rm -f build/nvme.img && truncate -s 4M build/nvme.img &&
-    NVME_OPTIONS=$5 exec tools/qemu.sh "$1" "$2" "$3" build/nvme.img "$4"' \
-    sh "$accel" "$memory" "$limit" "$run" "${NVME_OPTIONS:-}" </dev/null >"$root/build/boot.log" || status=$?
+    rm -f build/nvme.img build/nvme.record && truncate -s 4M build/nvme.img &&
+    RECORD=$6 NVME_OPTIONS=$5 exec tools/qemu.sh "$1" "$2" "$3" build/nvme.img "$4"' \
+    sh "$accel" "$memory" "$limit" "$run" "${NVME_OPTIONS:-}" "$record" </dev/null >"$root/build/boot.log" || status=$?
 
-# The firmware moves the cursor and clears the screen.
-sed 's/\x1b\[[0-9;?=]*[A-Za-z]//g; s/\r//g' "$root/build/boot.log"
+# The firmware moves the cursor and clears the screen. The log of the driver is for tools/record.py.
+sed 's/\x1b\[[0-9;?=]*[A-Za-z]//g; s/\r//g; /^LOG /d' "$root/build/boot.log"
 if [ "$status" -ne 33 ]; then
     echo "boot.sh: the machine ended with status $status, 33 is success" >&2
     exit 1
+fi
+if [ -n "$record" ]; then
+    "$root/dev" tools/record.py compare "$record" build/boot.log build/nvme.img
 fi
