@@ -61,4 +61,6 @@ jobs:
         run: tools/boot.sh tcg 256 "store in_place_sum 1 40 48 single"
 
       - name: Cuts made from the record
-        run: tools/cuts.sh tcg in_place 1 40 48 single
+        run: |
+          tools/cuts.sh tcg in_place 1 40 48 single
+          tools/cuts.sh tcg journal 1 40 48 single
