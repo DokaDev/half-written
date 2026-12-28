@@ -226,11 +226,19 @@ test "a full disk" {
             // The disk is full, and everything is still there and can be read, also later.
             if (round == 1) try s.confirm();
             if (round == 1) s = try bench.openAgain();
-            for (0..8) |file| {
-                var whole: [store.file_blocks * 512]u8 = undefined;
-                changes.fill(whole[0..size[file]], @intCast(file), 1, 0);
-                try expectFile(&s, @intCast(file), whole[0..size[file]]);
-            }
+            var whole: [8][store.file_blocks * 512]u8 = undefined;
+            for (&whole, size, 0..) |*bytes, length, file| changes.fill(bytes[0..length], @intCast(file), 1, 0);
+            for ([_]bool{ true, false }) |again| for (0..8) |file| {
+                try expectFile(&s, @intCast(file), whole[file][0..size[file]]);
+                if (!again) continue;
+                // Two files once more as they are: refused if there is no room for both of each. Looking
+                // for room has to end.
+                const other = (file + 1) % 8;
+                bench.disk.fails_in = 10_000;
+                s.change(&.{ replace(@intCast(file), whole[file][0..size[file]]), replace(@intCast(other), whole[other][0..size[other]]) }) catch |err|
+                    if (err != error.Full) return err;
+                bench.disk.fails_in = null;
+            };
             // A file can always be removed, and then there is room for another change.
             try s.change(&.{.{ .file = 3, .what = .remove }});
             try s.confirm();
@@ -419,6 +427,39 @@ test "a new store in the place of an older one" {
             for (0..8) |file| try expectFile(&s, @intCast(file), if (file == 2) "new" else null);
         }
     }
+}
+
+test "the older root after a start" {
+    for ([_]Way{ .both_roots, .both_roots_sum }) |way| for (2..8) |before| {
+        errdefer std.debug.print("{t}, {d} groups before the start\n", .{ way, before });
+        var shape = shapeOf(way);
+        // So few that the blocks of an older group are the next ones to be used.
+        shape.blocks = 8;
+        var bench: Bench = undefined;
+        try bench.init(shape);
+        defer bench.deinit();
+        var s = try bench.open();
+        var content: [700]u8 = undefined;
+        for (1..before + 1) |version| {
+            changes.fill(&content, 0, @intCast(version), 0);
+            try s.change(&.{replace(0, &content)});
+            try s.confirm();
+        }
+        s = try bench.openAgain();
+        const newer: u32 = @intCast(s.places.start + @as(u32, s.root) * 8);
+        const older: u32 = @intCast(s.places.start + @as(u32, s.root ^ 1) * 8);
+        const was = bench.disk.contentOf(older);
+        changes.fill(&content, 0, @intCast(before + 1), 0);
+        try s.change(&.{replace(0, &content)});
+        try s.confirm();
+        // A cut just before the new root, and the newer one of the other two cannot be read.
+        bench.disk.cut();
+        bench.disk.decide(older, was);
+        bench.disk.decide(newer, model.unreadable);
+        s = try bench.open();
+        changes.fill(&content, 0, @intCast(before - 1), 0);
+        try expectFile(&s, 0, &content);
+    };
 }
 
 test "a cut while a store is made" {

@@ -127,6 +127,35 @@ test "content over the old one: right as long as nothing that counts is written 
     try testing.expect((try cuts.run(testing.allocator, plan)).wrong() > 0);
 }
 
+test "the checks can fail" {
+    const steps = changes.lists(512)[0].steps;
+    var count: u64 = 0;
+    // Confirmed, but not flushed.
+    const older = try cuts.run(testing.allocator, .{
+        .shape = cuts.shape(.new_place),
+        .steps = steps,
+        .left_out = .{ .flush = .last, .what = .flush, .count = &count },
+    });
+    try testing.expect(older.of(.older_than_confirmed) > 0);
+
+    // Only a repair that was cut can be compared with one that was not.
+    const repair = try cuts.run(testing.allocator, .{
+        .shape = cuts.shape(.journal_entries_sum),
+        .steps = steps,
+        .left_out = .{ .flush = .home, .what = .flush, .count = &count },
+        .cuts_in_repair = 1,
+        .before_flush = true,
+    });
+    try testing.expect(of(&repair, .repair_differs) > 0);
+
+    // Nothing is wrong before the shorter change, and after it only what that has written.
+    const confirmed = [_]changes.Step{ .{ .change = &.{.{ .file = 0, .what = .replace, .length = 700 }} }, .confirm };
+    var plan: cuts.Plan = .{ .shape = cuts.shape(.in_place), .steps = &confirmed, .already = confirmed.len };
+    try testing.expectEqual(0, (try cuts.run(testing.allocator, plan)).wrong());
+    plan.then = .shorter;
+    try testing.expect((try cuts.run(testing.allocator, plan)).wrong() > 0);
+}
+
 test "one of two roots cannot be read" {
     for ([_]store.Way{ .copy_on_write, .copy_on_write_sum, .both_roots, .both_roots_sum }) |way| {
         const found = try damages.startLost(testing.allocator, cuts.shape(way), changes.lists(512));

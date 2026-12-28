@@ -36,13 +36,15 @@ const Life = struct {
         // A cut is not damage.
         try testing.expect(!s.lost);
         try life.check(&s);
-        while (true) {
+        // Each cut comes after a few hundred calls of the disk. A store that refuses every change makes none.
+        for (0..10_000) |_| {
             try life.change(&s);
             if (life.random.uintLessThan(u8, 3) != 0) continue;
             try s.confirm();
             life.confirmed();
             life.confirmations += 1;
         }
+        return error.NothingCanBeChanged;
     }
 
     fn change(life: *Life, s: *Store) !void {
