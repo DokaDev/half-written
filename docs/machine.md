@@ -4,7 +4,7 @@ The same store in the kernel, on the NVMe disk of QEMU.
 
 ## Disks made from the record
 
-QEMU records what the kernel writes and flushes while it goes through a list of changes. From that record disks are made as a cut would have left them, by the rules of the [usual disk](plan.md#what-the-disk-promises). The kernel opens each one, reads all files, makes one more change and starts again. An ordinary program with the same store does the same with a copy, and at the end the files, every read, write, wait and flush, and what is left on the disk are compared.
+QEMU records what the kernel writes and flushes while it goes through a list of changes. From that record disks are made as a cut would have left them, by the rules of the [usual disk](plan.md#what-the-disk-promises). The kernel opens each one, reads all files, makes one more change and starts again. An ordinary program with the same store does the same with a copy, and at the end the files, every write, wait and flush, and what is left on the disk are compared. Reads are not.
 
 With KVM, all 14 ways, three lists, blocks of 512 and of 4096 bytes: 84 runs, 49317 disks, 1014786 operations, and no difference. For each run the number of disks, what was not right of them ("noticed" or handed out as if it were right), and in brackets at how many of the places all possible disks were made. At the others it is a sample.
 
@@ -26,9 +26,9 @@ With KVM, all 14 ways, three lists, blocks of 512 and of 4096 bytes: 84 runs, 49
 | only append | 229: 0 (33/35) | 297: 0 (10/18) | 417: 0 (53/59) | 394: 0 (19/31) | 358: 0 (7/18) | 601: 0 (37/55) |
 
 - The ways that are always right in the [model](cuts.md) are so here too, on every disk.
-- What the wrong ones are was looked at in five runs. New place, three runs: only two files that belong together, one of them old. Their entries are in different sectors. In place with a checksum, one run: the same, each file fits its own checksum. Content over the old, one run of 761 disks: 356 with old and new content mixed, 82 with content that no change ever wrote, 25 with one of two files old. Never content of another file.
+- What the wrong ones are was looked at in four runs. New place, two runs: only two files that belong together, one of them old. Their entries are in different sectors. In place with a checksum, one run: the same, each file fits its own checksum. Content over the old, one run of 761 disks: 356 with old and new content mixed, 82 with content that no change ever wrote, 25 with one of two files old. Never content of another file.
 - The next change worked on every disk and was there after another start.
-- Another run gives slightly different numbers, because the disk of QEMU ends the writes in another order each time.
+- Another run can give slightly different numbers. A guess: the disk of QEMU does not always end the writes in the same order.
 
 With TCG, the list "single" and blocks of 512 bytes: 14 runs, 6210 disks, 169255 operations, no difference either.
 
@@ -53,9 +53,9 @@ With TCG, the list "single" and blocks of 512 bytes: 14 runs, 6210 disks, 169255
 
 The kernel makes the changes of a [list](cuts.md) again and again, and QEMU is ended from outside with SIGKILL. The next start repairs the store, reads all files and goes on with the changes, until the next cut. What each file may be is worked out from the list and not asked from the store. Where the cut fell is read from the record that QEMU keeps of all writes and flushes.
 
-Blocks of 512 bytes: one cut after each of the first 70 entries of the record, with TCG 25, in random order. Blocks of 4096 bytes: 40 cuts at random moments. The disk was slowed down to 50 writes a second for the first and 200 for the second, so that cuts fall between writes that belong together.
+Blocks of 512 bytes: one cut after each of the first 70 entries of the record, with TCG 25, in random order. That was the aim: 58 to 63 of the 70 fell exactly there, with TCG 18 to 22 of the 25. Blocks of 4096 bytes: 40 cuts at random moments. The disk was slowed down to 50 writes a second for the first and 200 for the second, so that cuts fall between writes that belong together.
 
-|  | block | list | Way | looked at | right | wrong, not noticed | one of two files old | cut before a change | between writes | before the end of a flush | in the start |
+|  | block | list | Way | looked at | right | wrong, not noticed | one of two files old | cut before a change | between or in writes | before the end of a flush | in the start |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | KVM | 512 | single | in place | 69 | 57 | 12 | 0 | 29 | 27 | 13 | 0 |
 | KVM | 512 | single | new place | 70 | 70 | 0 | 0 | 19 | 27 | 24 | 0 |
@@ -76,9 +76,9 @@ Blocks of 512 bytes: one cut after each of the first 70 entries of the record, w
 | TCG | 512 | single | copy on write | 24 | 24 | 0 | 0 | 6 | 12 | 6 | 0 |
 | TCG | 512 | single | only append | 22 | 22 | 0 | 0 | 12 | 3 | 6 | 1 |
 
-- Wrong only where cuts can make it wrong: over the old content, and with new blocks for two files that belong together. All of these cuts fell between writes.
-- The files were looked at fewer times than there were cuts, because the next cut can come before they are read.
-- No write was there only in part.
+- Wrong only where cuts can make it wrong: over the old content, and with new blocks for two files that belong together. All of these cuts fell between or in writes.
+- The files were looked at fewer times than there were cuts. The next cut can come before they are read, and a cut before the first change or while the store is made is not counted.
+- No write was there only in part. Seven whole ones were on the disk and not in the record: QEMU writes first the disk and then the record.
 - In no run did the store say that something confirmed is missing.
 
 What this does not show: whether the flushes are needed. What QEMU has written stays with the host when only QEMU ends, flushed or not. For that see the [cuts in the model](cuts.md#one-flush-left-out). The numbers are no rates either, because the disk was slowed down on purpose.

@@ -3,8 +3,8 @@
 How long changes and starts take in the kernel, on the NVMe disk of QEMU with KVM. All numbers are ms.
 
 - Reads, writes and flushes go past the memory of the host to its disk. The file behind the disk was written once before, so that no time contains the search for free space.
-- Each number is the median of 101 rounds. One round before them is not counted. A new start of the machine for each way, nothing else of this work running.
-- All of it was done three times. One number: the runs differ by less than a tenth, and it is the middle one. Several numbers: the runs in their order.
+- Each number is the median of 101 rounds. For the changes one round before them is not counted. A new start of the machine for each way, nothing else of this work running.
+- All of it was done three times, the second table twice. One number: the runs differ by less than a tenth, and it is the middle one. Several numbers: the runs in their order.
 - `tools/times.sh kvm` repeats it in 10 to 11 minutes and leaves all lines in `build/times.txt`, with the lowest, the highest and the quarters.
 
 ## The disk without a store
@@ -19,6 +19,8 @@ How long changes and starts take in the kernel, on the NVMe disk of QEMU with KV
 | flush after a write of 57344 | 8.3 | 8.2 | 8.4 |
 | flush after nothing | 0.05, 0.03, 0.05 | 0.03 | 0.06 |
 
+In this table the quarters are the lowest and the highest of the three runs.
+
 What a flush takes does not depend on how much was written before it, but on where. In runs two and three:
 
 | Writes of 512 bytes and one flush | median of each run |
@@ -32,7 +34,7 @@ What a flush takes does not depend on how much was written before it, but on whe
 | 1 new place and 1 the same, 64 KiB apart or more | 16.7, 8.3 |
 | 1 new place and 1 the same, 8 MiB apart | 8.4, 16.7 |
 
-- Writes side by side, up to four of them: always 8.3 or 8.4 for the flush and the writes together.
+- Writes side by side, up to four of them: a median of 8.3 or 8.4 in both runs, for the flush and the writes together.
 - Two places apart from each other: 8.3 or twice as much, and for the same places it can change from one run to the next. Two shorter tries before gave the same picture.
 - A disk with 7200 turns a minute needs 8.33 for one turn. So this may be waiting for one turn or two. That is a guess: the host is a virtual machine itself, and what is below its disk is not known.
 
@@ -79,14 +81,15 @@ Files of 57344 bytes:
 | only append | 8.6 | 11.6 | 117 |
 
 - 8 small changes for one confirmation take as long as one.
-- With one flush for each confirmation, 8.3 is the least that is possible here. Only append and the two journals with a checksum had it for one small change in all three runs.
-- In place, and new place with a checksum, need one flush too, but write to two places apart from each other. They took 8.4 to 16.7. So between ways with the same number of flushes a single run can show a difference that the next one does not.
-- Two flushes: 16.7 with the journals and with new place, 16.7 to 25.0 with copy on write.
-- 64 large files for one confirmation are 3.5 MiB, more than fits into the journal. The journal for everything is emptied several times on the way and writes all content twice, in about 990 commands instead of about 70. That makes 530 against 58.
+- With one flush for each confirmation, 8.3 is the lowest median. Only append and the two journals with a checksum had it for one small change in all three runs.
+- In place, and new place with a checksum, need one flush too, but write to two places apart from each other. They took 8.4 to 16.7. Copy on write with a checksum writes to three places for one flush and took 16.7 to 25.0. So between ways with the same number of flushes a single run can show a difference that the next one does not.
+- Not explained: the journal for the entries with a checksum also writes to two places, the content to its own and the entries to the journal. For small files it took 8.3 to 8.4 all the same, for one large file 16.7 in one of the runs.
+- Two flushes, small files: 16.7 with the journals and with new place, 16.7 to 25.0 with copy on write.
+- 64 large files for one confirmation are 3.5 MiB, more than fits into the journal. The journal for everything is emptied several times on the way and writes all content twice, in about 990 commands instead of about 70. It takes 530 against 58. That the commands are the reason was not tried by itself.
 
 ## Starts
 
-60 files of 100 bytes. One change was confirmed just before each start, so that a journal has something to bring home.
+60 files of 100 bytes. One change was confirmed just before each start, so that a journal has something to copy to its place.
 
 | Way | journal or log, in sectors | ms |
 |---|---|---|
@@ -118,5 +121,5 @@ Files of 57344 bytes:
 |  | 5056 | 85.2 |
 
 - Without a journal or log there is nothing to repair and only the table to read. New place with a checksum has two places for each sector of the table, and also reads the content that the last entries point to.
-- A journal is brought home with two flushes, and they are the larger part of the time.
+- A journal is copied to its place with two flushes. How much of the time they take was not measured.
 - Only append reads its whole log.

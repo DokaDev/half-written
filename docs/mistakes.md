@@ -4,7 +4,7 @@ Single mistakes in a copy of the code, one at a time, to see whether the tests n
 
 ## Driver
 
-35 mistakes, 28 noticed, 7 not. The same 28 with KVM and with TCG. `make driver-mistakes` repeats it, with KVM; it takes 15 to 20 minutes.
+35 mistakes, 28 noticed, 7 not. The same 28 with KVM and with TCG, one whole run of each. `make driver-mistakes` repeats it, with KVM; it takes 15 to 20 minutes.
 
 Four runs of the kernel can notice one:
 
