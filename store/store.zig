@@ -17,6 +17,13 @@
 //!
 //! A change is all or nothing for its files as far as the way allows it, and is there for `read`
 //! at once. It is there after a cut only when `confirm` has returned.
+//!
+//! `lost` after `open`: the journal or the log is damaged, and something that was confirmed is not
+//! there any more. A cut never leads to it. What shows it is what was written after the part that is
+//! missing. It does not see
+//! - that the last confirmation is missing, which looks like a change that was cut off,
+//! - wrong content in a journal without a checksum,
+//! - any damage outside of the journal and the log.
 const std = @import("std");
 const can_leave_out = @import("options").can_leave_out;
 const layout = @import("layout.zig");
@@ -45,6 +52,8 @@ pub const on_disk = struct {
     pub const Entry = layout.Entry;
     pub const Header = journal.Header;
     pub const Record = append.Record;
+    pub const JournalStart = journal.Start;
+    pub const LogStart = append.Start;
     pub const Root = copy_on_write.Root;
     pub const Sum = layout.Sum;
 };
@@ -250,10 +259,9 @@ pub fn Store(comptime Disk: type) type {
         open_group: bool = false,
         /// Writes that may not have ended.
         under_way: bool = false,
-        /// `open` has found that the journal or the log is damaged: something that was confirmed is
-        /// missing, and the files are as they were before it, or without blocks that they had
-        /// then. Without this either nothing is missing or it was the last thing that was
-        /// confirmed. Said only once: the repair makes a new journal of what is left.
+        /// Something that was confirmed is missing, see the head of this file. The files are as they
+        /// were before it, or without blocks that they had then. Said only once: the repair makes a
+        /// new journal of what is left.
         lost: bool = false,
         /// The disk has failed in the middle of a change. What is on it is only known after
         /// another `open`.

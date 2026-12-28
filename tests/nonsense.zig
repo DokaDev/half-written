@@ -258,6 +258,11 @@ fn mend(bytes: Bytes, shape: store.Shape) void {
     const super: *Super = @ptrCast(sectorOf(bytes, 0));
     super.sum = 0;
     super.sum = Sum.hash(std.mem.asBytes(super));
+    switch (shape.way) {
+        .journal_sum, .journal_entries_sum => mendStart(on_disk.JournalStart, sectorOf(bytes, places.start)),
+        .append => mendStart(on_disk.LogStart, sectorOf(bytes, places.start)),
+        else => {},
+    }
     const ring: Ring = .{ .bytes = bytes[places.ring * sector_size ..][0 .. places.ring_sectors * sector_size] };
 
     if (shape.way == .append) for (0..places.ring_sectors) |i| {
@@ -293,6 +298,11 @@ fn mend(bytes: Bytes, shape: store.Shape) void {
         }
         root.sum = root.sumOf();
     };
+}
+
+fn mendStart(comptime Start: type, sector: *align(8) [sector_size]u8) void {
+    const start: *Start = @ptrCast(sector);
+    start.sum = start.sumOf();
 }
 
 fn blocksOf(entry: *Entry, shape: store.Shape) []@TypeOf(@as(Entry, undefined).blocks[0]) {

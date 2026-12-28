@@ -24,7 +24,7 @@ const Sector = layout.Sector;
 const Sum = layout.Sum;
 const sector_size = layout.sector_size;
 
-const Start = extern struct {
+pub const Start = extern struct {
     magic: u64 = right_magic,
     /// Number of the record before the first one.
     before: u64 = 0,
@@ -32,8 +32,17 @@ const Start = extern struct {
     lowest: u64 = 0,
     tail: u32 = 0,
     end: u32 = 0,
+    /// Of the whole sector.
+    sum: u32 = 0,
+    rest: [layout.sector_size - 36]u8 = @splat(0),
 
     const right_magic = 0xe05b7d1c94a62f38;
+
+    pub fn sumOf(start: *const Start) u32 {
+        var copy = start.*;
+        copy.sum = 0;
+        return Sum.hash(std.mem.asBytes(&copy));
+    }
 };
 
 pub const Record = extern struct {
@@ -73,8 +82,9 @@ pub const Log = struct {
 };
 
 pub fn format(disk: anytype, shape: layout.Shape, sector: *align(8) Sector) !void {
-    @memset(sector, 0);
-    @as(*Start, @ptrCast(sector)).* = .{};
+    const start: *Start = @ptrCast(sector);
+    start.* = .{};
+    start.sum = start.sumOf();
     try disk.write(shape.places().start, sector);
 }
 
@@ -212,15 +222,15 @@ fn isIn(s: anytype, place: u32, record: *const Record) bool {
 
 fn giveStart(s: anytype) !void {
     try s.settle();
-    const sector = &s.parts.other[0];
-    @memset(sector, 0);
-    @as(*Start, @ptrCast(@alignCast(sector))).* = .{
+    const start: *Start = @ptrCast(@alignCast(&s.parts.other[0]));
+    start.* = .{
         .before = s.log.before,
         .lowest = s.log.lowest,
         .tail = s.ring.tail,
         .end = s.log.end,
     };
-    try s.give(s.places.start, sector);
+    start.sum = start.sumOf();
+    try s.give(s.places.start, &s.parts.other[0]);
     try s.flush(.start);
 }
 
@@ -228,8 +238,7 @@ pub fn open(s: anytype) !void {
     try s.get(s.places.start, &s.parts.other[0]);
     const start = @as(*const Start, @ptrCast(@alignCast(&s.parts.other[0]))).*;
     const in_all = s.places.ring_sectors;
-    if (start.magic != Start.right_magic or start.tail >= in_all or start.end >= in_all) return error.NoStore;
-    if (@max(start.before, start.lowest) > layout.most_number) return error.NoStore;
+    if (start.magic != Start.right_magic or start.sum != start.sumOf() or start.tail >= in_all) return error.NoStore;
     @memset(s.parts.table, .{});
     s.ring.tail = start.tail;
     s.log.before = start.before;

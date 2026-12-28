@@ -468,6 +468,34 @@ test "a cut while a store is made" {
     };
 }
 
+test "one bit in the start sector" {
+    for ([_]Way{ .journal_sum, .journal_entries_sum, .append }) |way| {
+        errdefer std.debug.print("{t}\n", .{way});
+        const shape = shapeOf(way);
+        var bench: Bench = undefined;
+        try bench.init(shape);
+        defer bench.deinit();
+        var s = try bench.open();
+        try s.change(&.{replace(0, "content")});
+        try s.confirm();
+        const start = shape.places().start;
+        var sector: model.Sector align(8) = undefined;
+        try bench.disk.read(start, &sector);
+        for (0..8 * sector.len) |bit| {
+            errdefer std.debug.print("bit {d}\n", .{bit});
+            sector[bit / 8] ^= @as(u8, 1) << @intCast(bit % 8);
+            try bench.disk.write(start, &sector);
+            try bench.disk.wait();
+            try testing.expectError(error.NoStore, bench.open());
+            sector[bit / 8] ^= @as(u8, 1) << @intCast(bit % 8);
+        }
+        try bench.disk.write(start, &sector);
+        try bench.disk.wait();
+        s = try bench.openAgain();
+        try expectFile(&s, 0, "content");
+    }
+}
+
 test "a sector that has changed" {
     for (ways) |way| {
         errdefer std.debug.print("{t}\n", .{way});
@@ -518,8 +546,6 @@ test "a sector that has changed" {
                 if (std.mem.eql(u8, content, buffer[0..size])) break older;
             } else if (size == 0) history.items.len else return error.WrongContent;
             if (s.places.ring_sectors == 0) continue;
-            // The start sector has no checksum: with a wrong number in it no group is found.
-            if (sector == s.places.start) continue;
             // Only of the last confirmation nothing on the disk can say that it is missing.
             errdefer std.debug.print("sector {d}: {d} missing\n", .{ sector, missing });
             if (missing > 1) try testing.expect(s.lost);

@@ -31,14 +31,22 @@ const Sector = layout.Sector;
 const Sum = layout.Sum;
 const sector_size = layout.sector_size;
 
-const Start = extern struct {
+pub const Start = extern struct {
     magic: u64 = right_magic,
     /// The number of the group that begins at `tail`, if there is one.
     number: u64 = 1,
     tail: u32 = 0,
-    reserved: u32 = 0,
+    /// Of the whole sector, where the groups have one too.
+    sum: u32 = 0,
+    rest: [layout.sector_size - 24]u8 = @splat(0),
 
     const right_magic = 0x37b0e94d2ac8156f;
+
+    pub fn sumOf(start: *const Start) u32 {
+        var copy = start.*;
+        copy.sum = 0;
+        return Sum.hash(std.mem.asBytes(&copy));
+    }
 };
 
 const Run = extern struct { home: u32 = 0, sectors: u32 = 0 };
@@ -68,8 +76,8 @@ comptime {
     if (most_runs < layout.most_table_sectors / 2) @compileError("too many sectors of the table for a header");
 }
 
-fn hasSum(s: anytype) bool {
-    return s.shape.way == .journal_sum or s.shape.way == .journal_entries_sum;
+fn hasSum(way: layout.Way) bool {
+    return way == .journal_sum or way == .journal_entries_sum;
 }
 
 fn hasContent(s: anytype) bool {
@@ -77,9 +85,14 @@ fn hasContent(s: anytype) bool {
 }
 
 pub fn format(disk: anytype, shape: layout.Shape, sector: *align(8) Sector) !void {
-    @memset(sector, 0);
-    @as(*Start, @ptrCast(sector)).* = .{};
+    makeStart(shape.way, sector, .{});
     try disk.write(shape.places().start, sector);
+}
+
+fn makeStart(way: layout.Way, sector: *align(8) Sector, content: Start) void {
+    const start: *Start = @ptrCast(sector);
+    start.* = content;
+    if (hasSum(way)) start.sum = start.sumOf();
 }
 
 pub fn makeRoom(s: anytype, pieces: anytype) !void {
@@ -141,7 +154,7 @@ pub fn change(s: anytype, pieces: anytype) !void {
     }
     if (sectors == 0) return;
     const record = s.parts.record[0 .. (1 + sectors) * sector_size];
-    if (hasSum(s)) header.sum = Sum.hash(record);
+    if (hasSum(s.shape.way)) header.sum = Sum.hash(record);
     try append(s, record);
 }
 
@@ -178,7 +191,7 @@ pub fn confirm(s: anytype) !void {
         if (changed) addRun(header, s.places.table + @as(u32, @intCast(i)), 1);
     }
     const table = std.mem.sliceAsBytes(s.parts.table);
-    if (hasSum(s)) {
+    if (hasSum(s.shape.way)) {
         var sum: Sum = .init();
         sum.update(&s.parts.other[0]);
         for (header.runs[0..header.count]) |run| sum.update(sectorsOf(s, table, run));
@@ -190,7 +203,7 @@ pub fn confirm(s: anytype) !void {
         not_home.* = not_home.* or changed.*;
         changed.* = false;
     }
-    if (!hasSum(s)) try s.flush(.group);
+    if (!hasSum(s.shape.way)) try s.flush(.group);
 
     const end = newHeader(s, &s.parts.other[1], .end);
     end.count = s.group_sectors;
@@ -227,9 +240,8 @@ fn begin(s: anytype) !void {
     s.ring.tail = s.ring.head;
     s.ring.used = 0;
     try s.settle();
-    const sector = &s.parts.other[0];
-    @memset(sector, 0);
-    @as(*Start, @ptrCast(@alignCast(sector))).* = .{ .number = s.number, .tail = s.ring.tail };
+    const sector: *align(8) Sector = @alignCast(&s.parts.other[0]);
+    makeStart(s.shape.way, sector, .{ .number = s.number, .tail = s.ring.tail });
     try s.give(s.places.start, sector);
     try s.flush(.start);
 }
@@ -240,6 +252,7 @@ pub fn open(s: anytype) !void {
     try s.get(s.places.start, &s.parts.other[0]);
     const start = @as(*const Start, @ptrCast(@alignCast(&s.parts.other[0]))).*;
     if (start.magic != Start.right_magic or start.tail >= s.places.ring_sectors or start.number > layout.most_number) return error.NoStore;
+    if (hasSum(s.shape.way) and start.sum != start.sumOf()) return error.NoStore;
 
     s.ring.tail = start.tail;
     s.number = start.number;
@@ -326,7 +339,7 @@ fn groupAt(s: anytype, tail: u32, offset: u32, number: u64) !?u32 {
             if (offset + length + 1 + sectors >= s.places.ring_sectors) return null;
         }
         length += 1;
-        if (hasSum(s) and !try sumFits(s, ring.after(s, tail, offset + length), sectors)) return null;
+        if (hasSum(s.shape.way) and !try sumFits(s, ring.after(s, tail, offset + length), sectors)) return null;
         length += sectors;
     }
 }
