@@ -11,6 +11,8 @@
 //! lines with VERDICT are not in the output of the kernel: whether the files are what they may be then.
 //!     model live IMAGE BASE ROUNDS WAY BLOCK_SECTORS BLOCKS JOURNAL LIST
 //! prints what the disk is told if the kernel gets the order "live" with IMAGE and nothing cuts it off.
+//!     model ways
+//! prints the names of all ways.
 //!     model list WAY BLOCK_SECTORS BLOCKS JOURNAL LIST
 //! prints the changes of the list.
 const std = @import("std");
@@ -44,6 +46,8 @@ pub fn main(init: std.process.Init) !void {
         var disk: Memory = .{ .bytes = image, .out = out };
         const watcher: Marks = .{ .out = out };
         try task.live(&disk, task.Task.parse(&words) orelse return error.UnknownTask, base, rounds, &room, watcher, out);
+    } else if (std.mem.eql(u8, what, "ways")) {
+        for (std.enums.values(store.Way)) |way| out.print("{t}\n", .{way});
     } else if (std.mem.eql(u8, what, "list")) {
         for ((task.Task.parse(&words) orelse return error.UnknownTask).steps) |step| switch (step) {
             .confirm => out.print("confirm\n", .{}),
@@ -124,11 +128,11 @@ const Memory = struct {
         return self.bytes.len / store.sector_size;
     }
 
-    pub fn read(self: *Memory, sector: u64, into: []u8) Error!void {
+    pub fn read(self: *Memory, sector: u64, into: []align(4) u8) Error!void {
         @memcpy(into, try self.place(sector, into.len));
     }
 
-    pub fn write(self: *Memory, sector: u64, from: []const u8) Error!void {
+    pub fn write(self: *Memory, sector: u64, from: []align(4) const u8) Error!void {
         @memcpy(try self.place(sector, from.len), from);
         if (self.out) |out|
             out.print("write {d} {d} {x:0>8}\n", .{ sector, from.len / store.sector_size, std.hash.Crc32.hash(from) });

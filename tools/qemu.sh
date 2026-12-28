@@ -7,6 +7,8 @@
 # the one of QEMU: 33 if the kernel reported success.
 # NVME_OPTIONS is added to the device, as in NVME_OPTIONS=,write-cache=off
 # WRITES slows the disk down to so many writes in a second, except for the first tenth of a second.
+# FLUSH=1 is for measuring times: reads, writes and flushes all go to the disk of the host and not to its
+# memory. Not together with RECORD or UNREADABLE.
 # UNREADABLE is the number of a sector that the disk fails to read. Not together with RECORD.
 # If RECORD is set, it is a new file for the record of all writes and flushes, see tools/record.py.
 # Runs inside the toolchain container.
@@ -26,8 +28,10 @@ esac || { echo "qemu.sh: $disk is not a file below build/" >&2; exit 2; }
 
 # The recorder is a filter above the file. Its number of entries in sector 0 is written at a flush only.
 # Flushes are not passed on to the disk of the host, which would take most of the time and only matters if
-# the host itself stops.
-store="driver=file,filename=$disk,cache.no-flush=on"
+# the host itself stops, or if their time is to be measured.
+cache=no-flush
+[ -z "${FLUSH:-}" ] || cache=direct
+store="driver=file,filename=$disk,cache.$cache=on"
 if [ -n "${RECORD:-}" ]; then
     : >"$RECORD"
     store="driver=blklogwrites,file.driver=file,file.filename=$disk"

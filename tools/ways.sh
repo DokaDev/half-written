@@ -2,15 +2,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # tools/cuts.sh for many ways, lists and sizes of a block, one line each:
 #   tools/ways.sh kvm|tcg ["WAY ..." ["LIST ..." ["BLOCK_SECTORS ..."]]]
-# "complete" are the places at which all possible disks were made, at the others it is a sample. Exit status 1
-# if the kernel and the program have differed in one of the runs. The others are still made.
+# Without names all ways that the store has. "places x of y": at x of them all possible disks were made, at the
+# others it is a sample. Exit status 1 if the kernel and the program have differed in one of the runs. The
+# others are still made.
 set -eu
 [ $# -ge 1 ] || { sed -n '4s/^#   /usage: /p' "$0" >&2; exit 2; }
 accel=$1
-ways=${2:-in_place in_place_sum new_place new_place_sum journal journal_sum journal_entries journal_entries_sum
-    copy_on_write copy_on_write_sum append}
-lists=${3:-single shared rounds}
 root=$(cd "$(dirname "$0")/.." && pwd)
+ways=${2:-$("$root/dev" sh -c 'tools/build.sh >&2 && build/kernel/bin/model ways')}
+lists=${3:-single shared rounds}
 bad=0
 printf '%-42s %6s %6s %7s %11s %9s %10s\n' "" disks right noticed "not noticed" places operations
 for way in $ways; do for list in $lists; do for block in ${4:-1 8}; do

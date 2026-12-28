@@ -12,7 +12,9 @@ const nvme = @import("nvme.zig");
 const order = @import("order.zig");
 const record_test = @import("record_test.zig");
 const serial = @import("serial.zig");
+const store = @import("store");
 const task = @import("task.zig");
+const times = @import("times.zig");
 
 pub const panic = std.debug.FullPanic(struct {
     fn panic(message: []const u8, return_address: ?usize) noreturn {
@@ -20,7 +22,7 @@ pub const panic = std.debug.FullPanic(struct {
     }
 }.panic);
 
-const Run = enum { start, @"page-fault", driver, unreadable, record, store, check, live };
+const Run = enum { start, @"page-fault", driver, unreadable, record, store, check, live, times };
 
 export fn kernel_main(info: *const boot.BootInfo) callconv(.c) noreturn {
     exceptions.install();
@@ -53,6 +55,7 @@ export fn kernel_main(info: *const boot.BootInfo) callconv(.c) noreturn {
         .check => checkCuts(numberOf(&words, text), numberOf(&words, text)),
         .live => live(numberOf(&words, text), numberOf(&words, text), taskOf(&words, text)),
         .store => makeStore(taskOf(&words, text)),
+        .times => takeTimes(words.next()),
     }
     serial.print("DONE {s}\n", .{text});
     cpu.exit(.success);
@@ -124,6 +127,17 @@ fn live(base: u32, rounds: u32, what: task.Task) void {
     }, serial) catch |failure| fail.stop("store: {s}", .{@errorName(failure)});
 }
 
+/// Of one way, or without a name of the disk alone.
+fn takeTimes(name: ?[]const u8) void {
+    var whole: Part = .{ .whole = startDisk(), .first = 0, .count = disk.sectors() };
+    serial.print("CLOCK {d} ticks in 1 ms\n", .{clock.ticks_per_ms});
+    const result = if (name) |way|
+        times.ofWay(&whole, std.meta.stringToEnum(store.Way, way) orelse fail.stop("unknown way: {s}", .{way}), &room)
+    else
+        times.base(&disk);
+    result catch |failure| fail.stop("times: {s}", .{@errorName(failure)});
+}
+
 /// Many small disks behind each other on the large one, each as a cut has left it.
 fn checkCuts(count: u32, sectors: u32) void {
     const whole = startDisk();
@@ -148,15 +162,12 @@ const Part = struct {
         return self.count;
     }
 
-    // The types of the store do not say that its memory begins at a multiple of 4.
-    pub fn read(self: *Part, sector: u64, into: []u8) !void {
-        if (@intFromPtr(into.ptr) % 4 != 0) return error.BadBuffer;
-        try self.whole.read(try self.place(sector, into.len), @alignCast(into));
+    pub fn read(self: *Part, sector: u64, into: []align(4) u8) !void {
+        try self.whole.read(try self.place(sector, into.len), into);
     }
 
-    pub fn write(self: *Part, sector: u64, from: []const u8) !void {
-        if (@intFromPtr(from.ptr) % 4 != 0) return error.BadBuffer;
-        try self.whole.write(try self.place(sector, from.len), @alignCast(from));
+    pub fn write(self: *Part, sector: u64, from: []align(4) const u8) !void {
+        try self.whole.write(try self.place(sector, from.len), from);
     }
 
     pub fn wait(self: *Part) !void {

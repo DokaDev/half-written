@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Limits in time. The time stamp counter is compared once with the old timer, whose frequency is known.
+//! Limits in time, and times. The time stamp counter is compared once with the old timer, whose frequency is known.
 const cpu = @import("cpu.zig");
 const fail = @import("fail.zig");
 
@@ -10,7 +10,7 @@ const gate_port = 0x61;
 
 const sample_ms = 10;
 
-var ticks_per_ms: u64 = 0;
+pub var ticks_per_ms: u64 = 0;
 
 pub fn init() void {
     const count: u16 = timer_hz * sample_ms / 1000;
@@ -41,7 +41,13 @@ pub const Deadline = struct {
     }
 };
 
-fn now() u64 {
+pub fn nanoseconds(ticks: u64) u64 {
+    return ticks * 1_000_000 / ticks_per_ms;
+}
+
+/// The CPU may read the counter a few instructions early or late, which is nothing against the time of a
+/// command to the disk.
+pub fn now() u64 {
     var low: u32 = undefined;
     var high: u32 = undefined;
     asm volatile ("rdtsc"

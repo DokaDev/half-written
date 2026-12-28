@@ -70,29 +70,13 @@ fn makeChanges(disk: anytype, steps: []const changes.Step, rounds: u32, base: u3
         .change => |ops| {
             count += 1;
             watcher.begins(count);
-            try makeChange(&s, ops, count, &room.content);
+            try changes.makeChange(&s, ops, count, &room.content);
         },
         .confirm => {
             try s.confirm();
             watcher.confirmed(count);
         },
     };
-}
-
-fn makeChange(s: anytype, ops: []const changes.Op, version: u32, buffer: []u8) !void {
-    var list: [store.files_at_once]store.Change = undefined;
-    var used: usize = 0;
-    for (ops, list[0..ops.len]) |op, *change| {
-        const content = buffer[used..][0..op.length];
-        used += op.length;
-        changes.fill(content, op.file, version, op.at);
-        change.* = .{ .file = op.file, .what = switch (op.what) {
-            .replace => .{ .replace = content },
-            .write => .{ .write = .{ .at = op.at, .content = content } },
-            .remove => .remove,
-        } };
-    }
-    try s.change(list[0..ops.len]);
 }
 
 /// What a start after a cut finds, whether the next change works, and what the start after that finds.
@@ -105,7 +89,7 @@ pub fn check(disk: anytype, room: *Room, out: anytype) void {
 /// The file that is in no list, with a version that is in none.
 fn next(disk: anytype, room: *Room) !void {
     var s = try store.Store(@TypeOf(disk.*)).open(disk, &room.store);
-    try makeChange(&s, &.{.{ .file = files - 1, .what = .replace, .length = 700 }}, 1000, &room.content);
+    try changes.makeChange(&s, &.{.{ .file = files - 1, .what = .replace, .length = 700 }}, 1000, &room.content);
     try s.confirm();
 }
 
