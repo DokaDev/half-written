@@ -9,6 +9,10 @@
 //! the order "check", and leaves in IMAGE what the kernel has to leave on its disk. A line of the list
 //! says for one disk which was the last change that had begun, and which the last that was confirmed. The
 //! lines with VERDICT are not in the output of the kernel: whether the files are what they may be then.
+//!     model live IMAGE BASE ROUNDS WAY BLOCK_SECTORS BLOCKS JOURNAL LIST
+//! prints what the disk is told if the kernel gets the order "live" with IMAGE and nothing cuts it off.
+//!     model list WAY BLOCK_SECTORS BLOCKS JOURNAL LIST
+//! prints the changes of the list.
 const std = @import("std");
 const history = @import("history");
 const store = @import("store");
@@ -33,6 +37,22 @@ pub fn main(init: std.process.Init) !void {
         out.print("{d}\n", .{store.sectorsNeeded(shape)});
     } else if (std.mem.eql(u8, what, "check")) {
         try check(init, words.next().?, words.next().?, task.number(&words).?, &words, out);
+    } else if (std.mem.eql(u8, what, "live")) {
+        const image = try Io.Dir.cwd().readFileAlloc(init.io, words.next().?, init.arena.allocator(), .limited(1 << 28));
+        const base = task.number(&words).?;
+        const rounds = task.number(&words).?;
+        var disk: Memory = .{ .bytes = image, .out = out };
+        const watcher: Marks = .{ .out = out };
+        try task.live(&disk, task.Task.parse(&words) orelse return error.UnknownTask, base, rounds, &room, watcher, out);
+    } else if (std.mem.eql(u8, what, "list")) {
+        for ((task.Task.parse(&words) orelse return error.UnknownTask).steps) |step| switch (step) {
+            .confirm => out.print("confirm\n", .{}),
+            .change => |ops| {
+                out.print("change", .{});
+                for (ops) |op| out.print(" {t} {d} {d} {d}", .{ op.what, op.file, op.at, op.length });
+                out.print("\n", .{});
+            },
+        };
     } else return error.UnknownCommand;
     try file.interface.flush();
 }
@@ -56,9 +76,8 @@ fn make(gpa: std.mem.Allocator, what: task.Task, out: Out) !void {
     disk.log = &operations;
     var watcher: Watcher = .{ .operations = &operations, .contents = &contents, .out = out };
     try task.make(&disk, what, &room, &watcher);
-    watcher.printNew();
-    disk.log = null;
     _ = task.report(&disk, &room, out);
+    watcher.printNew();
 }
 
 fn check(init: std.process.Init, image: []const u8, list: []const u8, sectors: usize, words: *std.mem.TokenIterator(u8, .scalar), out: Out) !void {
@@ -75,7 +94,8 @@ fn check(init: std.process.Init, image: []const u8, list: []const u8, sectors: u
         const begun = task.number(&marks) orelse return error.BadList;
         const confirmed = task.number(&marks) orelse return error.BadList;
         out.print("CUT {d}\n", .{i});
-        var disk: Memory = .{ .bytes = bytes[i * copy.len ..][0..copy.len] };
+        // What this one is told is printed, to be compared with what the driver of the kernel was told.
+        var disk: Memory = .{ .bytes = bytes[i * copy.len ..][0..copy.len], .out = out };
 
         @memcpy(copy, disk.bytes);
         var other: Memory = .{ .bytes = copy };
@@ -94,6 +114,8 @@ fn check(init: std.process.Init, image: []const u8, list: []const u8, sectors: u
 /// A disk that keeps everything at once.
 const Memory = struct {
     bytes: []u8,
+    /// Gets everything the disk is told.
+    out: ?Out = null,
 
     /// The second one never comes, but the check of the files knows of it.
     const Error = error{ OutOfRange, Unreadable };
@@ -108,15 +130,33 @@ const Memory = struct {
 
     pub fn write(self: *Memory, sector: u64, from: []const u8) Error!void {
         @memcpy(try self.place(sector, from.len), from);
+        if (self.out) |out|
+            out.print("write {d} {d} {x:0>8}\n", .{ sector, from.len / store.sector_size, std.hash.Crc32.hash(from) });
     }
 
-    pub fn wait(_: *Memory) Error!void {}
+    pub fn wait(self: *Memory) Error!void {
+        if (self.out) |out| out.print("wait\n", .{});
+    }
 
-    pub fn flush(_: *Memory) Error!void {}
+    pub fn flush(self: *Memory) Error!void {
+        if (self.out) |out| out.print("flush\n", .{});
+    }
 
     fn place(self: *Memory, sector: u64, length: usize) Error![]u8 {
         if (sector > self.sectors() or length > self.bytes.len - sector * store.sector_size) return error.OutOfRange;
         return self.bytes[sector * store.sector_size ..][0..length];
+    }
+};
+
+const Marks = struct {
+    out: Out,
+
+    pub fn begins(self: Marks, change: u32) void {
+        self.out.print("change {d}\n", .{change});
+    }
+
+    pub fn confirmed(self: Marks, change: u32) void {
+        self.out.print("confirmed {d}\n", .{change});
     }
 };
 

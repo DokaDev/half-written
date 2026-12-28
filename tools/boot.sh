@@ -6,6 +6,7 @@
 #     start        starts and ends
 #     page-fault   ends in the report of a page fault
 #     driver       tries of the driver for the NVMe disk
+#     "unreadable SECTOR"   what the driver says to a sector that the disk cannot read
 #     record       writes and flushes in several ways; what the driver has sent is compared with what
 #                  QEMU has recorded
 #     "store WAY BLOCK_SECTORS BLOCKS JOURNAL LIST", as in "store in_place 1 40 48 single"
@@ -29,14 +30,17 @@ if [ ! -e "$root/first-light/dev" ]; then
 fi
 
 mkdir -p "$root/build"
-record=""
-case $run in record | store*) record=build/nvme.record ;; esac
+record="" unreadable=""
+case $run in
+    record | store*) record=build/nvme.record ;;
+    unreadable*) unreadable=${run#unreadable } ;;
+esac
 status=0
 # shellcheck disable=SC2016
 "$root/dev" sh -c 'tools/build.sh >&2 || exit 1
     rm -f build/nvme.img build/nvme.record && truncate -s 4M build/nvme.img &&
-    RECORD=$6 NVME_OPTIONS=$5 exec tools/qemu.sh "$1" "$2" "$3" build/nvme.img "$4"' \
-    sh "$accel" "$memory" "$limit" "$run" "${NVME_OPTIONS:-}" "$record" </dev/null >"$root/build/boot.log" || status=$?
+    UNREADABLE=$7 RECORD=$6 NVME_OPTIONS=$5 exec tools/qemu.sh "$1" "$2" "$3" build/nvme.img "$4"' \
+    sh "$accel" "$memory" "$limit" "$run" "${NVME_OPTIONS:-}" "$record" "$unreadable" </dev/null >"$root/build/boot.log" || status=$?
 
 # The firmware moves the cursor and clears the screen. The log of the driver is for tools/record.py.
 sed 's/\x1b\[[0-9;?=]*[A-Za-z]//g; s/\r//g; /^LOG /d' "$root/build/boot.log"

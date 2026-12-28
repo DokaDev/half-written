@@ -30,10 +30,13 @@ class Bad(Exception):
     pass
 
 
-def read(data):
-    """All entries. A flush is None. What stands behind the counted ones is taken as long as it makes sense."""
-    magic, version, counted, size = struct.unpack_from("<QQQI", data)
-    if (magic, version, size) != (MAGIC, 1, SECTOR):
+def read(data, killed=False):
+    """All entries. A flush is None. What stands behind the counted ones is taken as long as it makes sense.
+    Sector 0 is written at the first flush, so a QEMU that was killed may have left it empty."""
+    magic, version, counted, size = struct.unpack_from("<QQQI", data.ljust(SECTOR, b"\0"))
+    if killed and not any(data[:SECTOR]):
+        counted = 0
+    elif (magic, version, size) != (MAGIC, 1, SECTOR):
         raise Bad("not a record with sectors of 512 bytes")
     entries, at = [], SECTOR
     while at + SECTOR <= len(data):
@@ -60,6 +63,8 @@ def read_log(text):
     commands, told, marks = [], [], []
     for place, line in enumerate(re.findall(r"^LOG (.*?)\r?$", text, re.M)):
         words = line.split()
+        if "end" not in words and commands and commands[-1].write is None and commands[-1].ended is None:
+            raise Bad(f"the driver went on before the end of a flush, line {place} of the log")
         if words[0] == "wait":
             if any(command.ended is None for command in commands):
                 raise Bad(f"a wait returned before the end of everything, line {place} of the log")
@@ -68,6 +73,8 @@ def read_log(text):
             told.append(line)
             marks.append((place, words[0], int(words[1])))
         elif words[1] == "end":
+            if int(words[0]) >= len(commands):
+                raise Bad(f"an end of command {words[0]}, which was not sent, line {place} of the log")
             commands[int(words[0])].ended = place
         else:
             number, kind, *rest = words
@@ -75,14 +82,15 @@ def read_log(text):
                 raise Bad(f"command {number} of the driver's log is out of order")
             commands.append(Command(place, (int(rest[0]), int(rest[1]), int(rest[2], 16)) if kind == "write" else None))
             told.append(" ".join(words[1:]))
-    if not commands or any(command.ended is None for command in commands):
+    if any(command.ended is None for command in commands):
         raise Bad("the driver has not collected the end of everything")
     return commands, told, marks
 
 
 def compare_with_model(told, text, model):
     told = told + [line for line in re.findall(r"^((?:FILE|OPEN) .*?)\r?$", text, re.M)]
-    expected = model.read_text().splitlines()
+    # What was found in the files stands behind everything else.
+    expected = sorted(model.read_text().splitlines(), key=lambda line: line.startswith(("FILE", "OPEN")))
     for place, (one, other) in enumerate(itertools.zip_longest(told, expected)):
         if one != other:
             raise Bad(f"line {place}: the kernel has {one}, the model has {other}")
@@ -157,6 +165,8 @@ def compare(record, serial, disk, model=None):
     entries, counted = read(data)
     text = serial.read_text("ascii", "replace")
     commands, told, _ = read_log(text)
+    if not commands:
+        raise Bad("the driver has sent nothing")
     found, extra = match(entries, commands)
     check_order(commands, found)
 

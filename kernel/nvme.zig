@@ -17,11 +17,14 @@ const page_size = memory.page_size;
 pub const sector_size = 512;
 
 pub const Error = error{
-    /// The length is not a multiple of a sector, the address not one of 4 (figure 106: bits 1:0 of the
-    /// first address are 0), or the memory is not part of the kernel.
+    /// The length is 0 or not a multiple of a sector, or the memory is not part of the kernel.
     BadBuffer,
+    /// Longer than `largest_transfer`. Nothing was sent: whoever writes decides what is one write.
+    TooLong,
     /// Behind the last sector.
     OutOfRange,
+    /// The disk cannot read this sector, a new try will not help.
+    Unreadable,
     /// The disk has ended the command with another error. The status is in `last_status`.
     CommandFailed,
     /// A completion for a command that is not under way.
@@ -88,45 +91,40 @@ pub const Disk = struct {
         return self.size;
     }
 
-    /// Returns when the data is there. The disk gives no order between this and a write that is still
-    /// under way.
-    pub fn read(self: *Disk, sector: u64, into: []u8) Error!void {
-        try checkBuffer(into);
-        var done: usize = 0;
-        while (done < into.len) {
-            const piece = into[done..][0..@min(into.len - done, self.facts.largest_transfer)];
-            const id = try self.place();
-            try self.finish(id, try transfer(id, .read, sector +| done / sector_size, piece));
-            done += piece.len;
-        }
+    /// One command. Returns when the data is there. The disk gives no order between this and a write that
+    /// is still under way. The address: bits 1:0 of the first one in a command are 0 (figure 106).
+    pub fn read(self: *Disk, sector: u64, into: []align(4) u8) Error!void {
+        try self.checkBuffer(into);
+        const id = try self.place();
+        try self.finish(id, transfer(id, .read, sector, into));
     }
 
-    /// Gives the data to the disk. It must not change before the next `wait`, which also reports the
-    /// errors.
-    pub fn write(self: *Disk, sector: u64, from: []const u8) Error!void {
+    /// One command. Gives the data to the disk. It must not change before the next `wait`, which also
+    /// reports what the disk says to it.
+    pub fn write(self: *Disk, sector: u64, from: []align(4) const u8) Error!void {
         try self.give(sector, from, false);
     }
 
     /// The same with the bit that asks the disk to report the end only when the data is there to stay
     /// (FUA, 6.15). Only for the comparison with the record: the disk of QEMU does not look at it.
-    pub fn writeThrough(self: *Disk, sector: u64, from: []const u8) Error!void {
+    pub fn writeThrough(self: *Disk, sector: u64, from: []align(4) const u8) Error!void {
         try self.give(sector, from, true);
     }
 
-    fn give(self: *Disk, sector: u64, from: []const u8, through: bool) Error!void {
-        try checkBuffer(from);
-        var done: usize = 0;
-        while (done < from.len) {
-            const piece = from[done..][0..@min(from.len - done, self.facts.largest_transfer)];
-            const start_sector = sector +| done / sector_size;
-            const id = try self.place();
-            var command = try transfer(id, .write, start_sector, piece);
-            if (through) command.words[2] |= 1 << 30;
-            if (self.log) |log| self.numbers[id] = log.write(start_sector, piece, through);
-            self.uses[id] = .write;
-            self.io.submit(id, command);
-            done += piece.len;
-        }
+    fn give(self: *Disk, sector: u64, from: []align(4) const u8, through: bool) Error!void {
+        try self.checkBuffer(from);
+        const id = try self.place();
+        var command = transfer(id, .write, sector, from);
+        if (through) command.words[2] |= 1 << 30;
+        if (self.log) |log| self.numbers[id] = log.write(sector, from, through);
+        self.uses[id] = .write;
+        self.io.submit(id, command);
+    }
+
+    fn checkBuffer(self: *const Disk, buffer: []const u8) Error!void {
+        if (buffer.len == 0 or buffer.len % sector_size != 0) return error.BadBuffer;
+        if (buffer.len > self.facts.largest_transfer) return error.TooLong;
+        if (memory.physical(@intFromPtr(buffer.ptr), buffer.len) == null) return error.BadBuffer;
     }
 
     /// Returns when every write given so far has ended.
@@ -184,14 +182,14 @@ pub const Disk = struct {
         const code = status & 0x7ff;
         if (code == 0) return;
         self.last_status = status;
-        return if (code == 0x080) error.OutOfRange else error.CommandFailed;
+        // Type 0 code 80h, type 2 code 81h (figures 128 and 131).
+        return switch (code) {
+            0x080 => error.OutOfRange,
+            0x281 => error.Unreadable,
+            else => error.CommandFailed,
+        };
     }
 };
-
-fn checkBuffer(buffer: []const u8) Error!void {
-    if (buffer.len % sector_size != 0 or @intFromPtr(buffer.ptr) % 4 != 0) return error.BadBuffer;
-    if (buffer.len != 0 and memory.physical(@intFromPtr(buffer.ptr), buffer.len) == null) return error.BadBuffer;
-}
 
 pub fn waitFor(from: *Queue, limit_ms: u64) error{ Timeout, UnexpectedCompletion }!queue.Ended {
     const deadline: clock.Deadline = .after(limit_ms);
@@ -204,9 +202,10 @@ pub fn waitFor(from: *Queue, limit_ms: u64) error{ Timeout, UnexpectedCompletion
     }
 }
 
-/// Figure 350. Writes the page list of this identifier, which is free, so the disk does not read it.
-fn transfer(id: u16, kind: enum(u8) { write = 0x01, read = 0x02 }, sector: u64, data: []const u8) Error!Command {
-    const address = memory.physical(@intFromPtr(data.ptr), data.len) orelse return error.BadBuffer;
+/// Figure 350. Writes the page list of this identifier, which is free, so the disk does not read it. The
+/// data has passed `checkBuffer`.
+fn transfer(id: u16, kind: enum(u8) { write = 0x01, read = 0x02 }, sector: u64, data: []align(4) const u8) Command {
+    const address = memory.physical(@intFromPtr(data.ptr), data.len).?;
     const list = memory.physical(@intFromPtr(&lists[id]), page_size).?;
     const pages = describe(address, data.len, &lists[id], list);
     return .{

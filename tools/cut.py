@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Disks as a cut would have left them, made from the record of a run of the store.
 
-cut.py make RECORD SERIAL SECTORS IMAGE LIST    disks of SECTORS behind each other in IMAGE, a line for each
-                                                in LIST: last change begun, last confirmed, what it is
-cut.py compare SERIAL MODEL DISK IMAGE          what the kernel has found on them (SERIAL, DISK) against what
-                                                the ordinary program has (MODEL, IMAGE)
+cut.py make RECORD SERIAL SECTORS PART IMAGE LIST   disks of SECTORS behind each other in IMAGE, a line for each
+                                                    in LIST: last change begun, last confirmed, what it is.
+                                                    What does not fit goes into the next PART, from 0; LIST is
+                                                    empty behind the last one
+cut.py compare SERIAL MODEL DISK IMAGE              what the kernel has found and done on them (SERIAL, DISK)
+                                                    against what the ordinary program has (MODEL, IMAGE)
 
 Two kinds of cuts, from the first change on:
   order    after each entry of the record everything up to it and nothing after it, whole: what is left if
@@ -27,6 +29,7 @@ import record
 SECTOR = record.SECTOR
 FEW = 32               # so many disks at one place at the most
 MOST_BYTES = 64 << 20  # of the image
+MOST_PARTS = 3
 
 
 class Run:
@@ -109,7 +112,7 @@ def pick(lengths, possible, few, seed):
     return list(picked)
 
 
-def make(record_path, serial, sectors, image, listing):
+def make(record_path, serial, sectors, part, image, listing):
     run = Run(record_path, serial, sectors)
     most = MOST_BYTES // (sectors * SECTOR)
     few = FEW
@@ -120,22 +123,39 @@ def make(record_path, serial, sectors, image, listing):
             if cut not in seen:
                 seen.add(cut)
                 cuts.append((cut[0], cut[1], name, disk))
-        if len(cuts) <= most:
+        if len(cuts) <= MOST_PARTS * most:
             break
         few //= 2
         if few < 4:
             raise record.Bad(f"{len(cuts)} disks of {sectors} sectors are too many")
-    image.write_bytes(b"".join(disk for *_, disk in cuts))
-    listing.write_text("".join(f"{begun} {confirmed} {name}\n" for begun, confirmed, name, _ in cuts))
+    here = cuts[part * most:(part + 1) * most]
+    if here:
+        image.write_bytes(b"".join(disk for *_, disk in here))
+    listing.write_text("".join(f"{begun} {confirmed} {name}\n" for begun, confirmed, name, _ in here))
+    if part > 0:
+        return
     places = {name: int(name.split()[2]) for _, name, _ in run.usual(1)}
     complete = [possible for possible in places.values() if possible <= few]
     print(f"{len(cuts)} different disks of {sectors} sectors. In order: {len(list(run.in_order()))} places. Usual: {len(places)} "
           f"places, all {sum(complete)} disks at {len(complete)} of them, {few} of up to {max(places.values()):.3g} at the others")
 
 
-def found_by(text):
-    cuts = re.split(r"^CUT \d+\r?$", text, flags=re.M)[1:]
-    return [[line.strip() for line in cut.splitlines() if re.match("FILE|OPEN|NEXT|VERDICT", line)] for cut in cuts]
+def split(text):
+    return re.split(r"^CUT \d+\r?$", text, flags=re.M)[1:]
+
+
+def found_by(cut):
+    return [line.strip() for line in cut.splitlines() if re.match("FILE|OPEN|NEXT|VERDICT", line)]
+
+
+def told_by(cut, first=0):
+    """What the disk that begins at this sector of the large one was told."""
+    lines = record.read_log(cut)[1] if "LOG" in cut else re.findall("^(?:write|wait|flush).*$", cut, re.M)
+    told = []
+    for line in lines:
+        kind, *rest = line.split()
+        told.append((kind, int(rest[0]) - first, *rest[1:]) if kind == "write" else (kind,))
+    return told
 
 
 def after_next(lines):
@@ -152,20 +172,27 @@ def after_next(lines):
 
 
 def compare(serial, model, disk, image):
-    ours = found_by(serial.read_text("ascii", "replace"))
-    theirs = found_by(model.read_text())
+    ours = split(serial.read_text("ascii", "replace"))
+    theirs = split(model.read_text())
     if len(ours) != len(theirs):
         raise record.Bad(f"the kernel has looked at {len(ours)} disks, the program at {len(theirs)}")
     verdicts = collections.Counter()
     then = collections.Counter()
+    operations = 0
     for number, (our, their) in enumerate(zip(ours, theirs)):
+        first = number * (image.stat().st_size // SECTOR // len(ours))
+        for place, (one, other) in enumerate(itertools.zip_longest(told_by(our, first), told_by(their))):
+            if one != other:
+                raise record.Bad(f"disk {number}, operation {place}: the kernel has {one}, the program {other}")
+            operations += 1
+        our, their = found_by(our), found_by(their)
         verdicts[their[0]] += 1
         if our != their[1:]:
             raise record.Bad(f"disk {number}: the kernel has found {our}, the program {their[1:]}")
         then[after_next(our)] += 1
     if disk.read_bytes()[:image.stat().st_size] != image.read_bytes():
         raise record.Bad("the kernel has left another disk behind than the program")
-    print(f"the kernel has found and left the same as the program on all {len(ours)} disks")
+    print(f"the kernel has found, done ({operations} operations) and left the same as the program on all {len(ours)} disks")
     for verdict, count in verdicts.most_common():
         print(f"{count:8} {verdict.removeprefix('VERDICT ')}")
     print("then one more change, and another start: " + ", ".join(f"{count} {what}" for what, count in then.most_common()))
@@ -173,9 +200,9 @@ def compare(serial, model, disk, image):
 
 def main(arguments):
     try:
-        if len(arguments) == 6 and arguments[0] == "make":
+        if len(arguments) == 7 and arguments[0] == "make":
             paths = [pathlib.Path(argument) for argument in arguments]
-            make(paths[1], paths[2], int(arguments[3]), paths[4], paths[5])
+            make(paths[1], paths[2], int(arguments[3]), int(arguments[4]), paths[5], paths[6])
         elif len(arguments) == 5 and arguments[0] == "compare":
             compare(*map(pathlib.Path, arguments[1:]))
         else:

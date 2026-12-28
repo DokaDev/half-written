@@ -12,9 +12,9 @@ const sector_size = nvme.sector_size;
 const page = memory.page_size;
 const guard = 0xa5;
 
-/// Longer than two of the largest transfers of QEMU, with room for an offset and for what must stay
-/// untouched on both sides.
-const most_sectors = 2 * 1024 + 40;
+/// One more than the largest transfer of QEMU, with room for an offset and for what must stay untouched on
+/// both sides.
+const most_sectors = 1024 + 1;
 const room = most_sectors * sector_size + 3 * page;
 var source: [room]u8 align(page) = undefined;
 var target: [room]u8 align(page) = undefined;
@@ -34,6 +34,7 @@ pub fn run(disk: *Disk) !void {
 /// one, two and three pages.
 fn allOffsets(disk: *Disk, round: *u32) !void {
     for ([_]usize{ 1, 7, 8, 9, 15, 16, 17, 24 }) |sectors| {
+        if (sectors > largest(disk)) continue;
         for (0..page / 4) |i| {
             const offset = i * 4;
             try roundTrip(disk, round, i % 100, sectors, offset, page - 4 - offset);
@@ -43,16 +44,34 @@ fn allOffsets(disk: *Disk, round: *u32) !void {
     serial.print("TRY every offset in a page, 8 lengths: ok\n", .{});
 }
 
+/// In sectors, as far as there is room for it.
+fn largest(disk: *const Disk) usize {
+    return @min(disk.facts.largest_transfer / sector_size, most_sectors);
+}
+
 fn allLengths(disk: *Disk, round: *u32) !void {
+    const most = largest(disk);
     var sectors: usize = 1;
     var tried: usize = 0;
-    while (sectors <= most_sectors) : (tried += 1) {
+    while (sectors <= most) : (tried += 1) {
         const offset = sectors * 516 % page;
         try roundTrip(disk, round, sectors, sectors, offset, sectors * 1028 % page);
-        const near_a_border = sectors % 1024 < 20 or sectors % 1024 >= 1004;
-        sectors += if (sectors < 140 or near_a_border) 1 else 7;
+        sectors += if (sectors < 140 or sectors + 20 >= most) 1 else 7;
     }
-    serial.print("TRY {d} lengths from 1 to {d} sectors: ok\n", .{ tried, most_sectors });
+    serial.print("TRY {d} lengths from 1 to {d} sectors: ok\n", .{ tried, most });
+    if (most == most_sectors) return;
+
+    // One more is refused, and nothing of it is sent.
+    const long = (most + 1) * sector_size;
+    round.* += 1;
+    fill(source[0..long], 0, round.*);
+    try mustFail(error.TooLong, disk.write(0, source[0..long]));
+    try mustFail(error.TooLong, disk.read(0, target[0..long]));
+    if (countUnderWay(disk) != 0) return error.SomethingSent;
+    try disk.read(0, target[0..sector_size]);
+    if (std.mem.eql(u8, target[0..sector_size], source[0..sector_size])) return error.SomethingWritten;
+    try roundTrip(disk, round, 0, most, 0, 0);
+    serial.print("TRY {d} sectors, one too many: refused\n", .{most + 1});
 }
 
 /// Writes, reads to another offset, and looks at the sector before and behind and at the memory around.
@@ -64,7 +83,7 @@ fn roundTrip(disk: *Disk, round: *u32, sector: u64, sectors: usize, from: usize,
     try disk.read(sector + sectors, &edges[1]);
 
     round.* += 1;
-    const written = source[from..][0..length];
+    const written: []align(4) u8 = @alignCast(source[from..][0..length]);
     fill(written, sector, round.*);
     try disk.write(sector, written);
     try disk.wait();
@@ -74,7 +93,7 @@ fn roundTrip(disk: *Disk, round: *u32, sector: u64, sectors: usize, from: usize,
     @memset(target[0..to], guard);
     @memset(target[end..][0..page], guard);
     @memset(target[to..end], 0);
-    try disk.read(sector, target[to..end]);
+    try disk.read(sector, @alignCast(target[to..end]));
     try expect(target[to..end], sector, round.*);
     if (!std.mem.allEqual(u8, target[0..to], guard) or !std.mem.allEqual(u8, target[end..][0..page], guard))
         return error.MemoryAroundChanged;
@@ -118,11 +137,11 @@ fn atTheEnd(disk: *Disk, round: *u32) !void {
 }
 
 fn badBuffers(disk: *Disk) !void {
-    for ([_][]u8{ target[1..][0..512], target[2..][0..512], target[0..511], target[0..513] }) |buffer| {
+    for ([_][]align(4) u8{ target[0..0], target[0..511], target[0..513] }) |buffer| {
         try mustFail(error.BadBuffer, disk.read(0, buffer));
         try mustFail(error.BadBuffer, disk.write(0, buffer));
     }
-    const outside: [*]u8 = @ptrFromInt(0xffff_8000_0000_0000);
+    const outside: [*]align(4) u8 = @ptrFromInt(0xffff_8000_0000_0000);
     try mustFail(error.BadBuffer, disk.read(0, outside[0..512]));
     try disk.wait();
     serial.print("TRY buffers that no list can describe: ok\n", .{});
@@ -131,7 +150,7 @@ fn badBuffers(disk: *Disk) !void {
 /// Far more writes than the queue holds, without a wait. Every round goes several times through both
 /// queues.
 fn manyAtOnce(disk: *Disk, round: *u32) !void {
-    const writes = most_sectors / 2;
+    const writes = most_sectors / 2 - 1;
     const rounds = 8;
     var most: usize = 0;
     for (0..rounds) |_| {
@@ -141,18 +160,25 @@ fn manyAtOnce(disk: *Disk, round: *u32) !void {
         for (0..writes) |i| {
             // Not in the order of the sectors.
             const at = i * 389 % writes * 2;
-            try disk.write(100 + at, data[at * sector_size ..][0 .. 2 * sector_size]);
+            try disk.write(100 + at, @alignCast(data[at * sector_size ..][0 .. 2 * sector_size]));
             most = @max(most, countUnderWay(disk));
         }
         try disk.wait();
         try disk.flush();
-        try disk.read(100, target[0..data.len]);
+        try readAll(disk, 100, target[0..data.len]);
         try expect(target[0..data.len], 100, round.*);
     }
-    comptime std.debug.assert(std.math.gcd(389, writes) == 1);
+    comptime std.debug.assert(std.math.gcd(389, writes) == 1 and writes > 4 * queue.depth);
     // Otherwise the queue was never full, and this would say nothing about a full one.
     if (most != queue.most_under_way) return error.QueueNeverFull;
     serial.print("TRY {d} times {d} writes at once, {d} under way: ok\n", .{ rounds, writes, most });
+}
+
+fn readAll(disk: *Disk, sector: u64, into: []align(4) u8) !void {
+    const most: usize = @intCast(disk.facts.largest_transfer);
+    var done: usize = 0;
+    while (done < into.len) : (done += most)
+        try disk.read(sector + done / sector_size, @alignCast(into[done..@min(done + most, into.len)]));
 }
 
 fn countUnderWay(disk: *const Disk) usize {
@@ -167,11 +193,11 @@ fn errorAmongMany(disk: *Disk, round: *u32) !void {
     fill(data, 0, round.*);
     for (0..writes) |i| {
         if (i == writes / 2) try disk.write(disk.sectors(), data[0..sector_size]);
-        try disk.write(i, data[i * sector_size ..][0..sector_size]);
+        try disk.write(i, @alignCast(data[i * sector_size ..][0..sector_size]));
     }
     try mustFail(error.OutOfRange, disk.wait());
     try disk.wait();
-    try disk.read(0, target[0..data.len]);
+    try readAll(disk, 0, target[0..data.len]);
     try expect(target[0..data.len], 0, round.*);
     serial.print("TRY one error among {d} writes: ok\n", .{writes});
 }
@@ -179,6 +205,17 @@ fn errorAmongMany(disk: *Disk, round: *u32) !void {
 fn nothingComes(disk: *Disk) !void {
     try mustFail(error.Timeout, nvme.waitFor(&disk.io, 20));
     serial.print("TRY waiting for what was never sent: ok\n", .{});
+}
+
+/// The disk of QEMU has been told to fail when this sector is read, see tools/qemu.sh.
+pub fn unreadable(disk: *Disk, sector: u64) !void {
+    for (0..2) |_| {
+        try mustFail(error.Unreadable, disk.read(sector, target[0..sector_size]));
+        try mustFail(error.Unreadable, disk.read(sector - 1, target[0 .. 3 * sector_size]));
+        try disk.read(sector - 1, target[0..sector_size]);
+        try disk.read(sector + 1, target[0..sector_size]);
+    }
+    serial.print("TRY an unreadable sector: ok\n", .{});
 }
 
 fn mustFail(expected: anyerror, result: anytype) !void {

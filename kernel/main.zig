@@ -20,7 +20,7 @@ pub const panic = std.debug.FullPanic(struct {
     }
 }.panic);
 
-const Run = enum { start, @"page-fault", driver, record, store, check };
+const Run = enum { start, @"page-fault", driver, unreadable, record, store, check, live };
 
 export fn kernel_main(info: *const boot.BootInfo) callconv(.c) noreturn {
     exceptions.install();
@@ -42,20 +42,30 @@ export fn kernel_main(info: *const boot.BootInfo) callconv(.c) noreturn {
         // Shows that a fault is reported and that the run counts as failed.
         .@"page-fault" => @as(*volatile u8, @ptrFromInt(0xffff_f000_0000_0000)).* = 0,
         .driver => disk_test.run(startDisk()) catch |failure| fail.stop("driver: {s}", .{@errorName(failure)}),
+        .unreadable => disk_test.unreadable(startDisk(), numberOf(&words, text)) catch |failure|
+            fail.stop("driver: {s}", .{@errorName(failure)}),
         .record => {
             log.start();
             startDisk().log = &log;
             record_test.run(&disk) catch |failure| fail.stop("record: {s}", .{@errorName(failure)});
             log.print();
         },
-        .check => checkCuts(
-            task.number(&words) orelse fail.stop("unknown order: {s}", .{text}),
-            task.number(&words) orelse fail.stop("unknown order: {s}", .{text}),
-        ),
-        .store => makeStore(task.Task.parse(&words) orelse fail.stop("unknown order: {s}", .{text})),
+        .check => checkCuts(numberOf(&words, text), numberOf(&words, text)),
+        .live => live(numberOf(&words, text), numberOf(&words, text), taskOf(&words, text)),
+        .store => makeStore(taskOf(&words, text)),
     }
     serial.print("DONE {s}\n", .{text});
     cpu.exit(.success);
+}
+
+const Words = std.mem.TokenIterator(u8, .scalar);
+
+fn numberOf(words: *Words, text: []const u8) u32 {
+    return task.number(words) orelse fail.stop("unknown order: {s}", .{text});
+}
+
+fn taskOf(words: *Words, text: []const u8) task.Task {
+    return task.Task.parse(words) orelse fail.stop("unknown order: {s}", .{text});
 }
 
 var disk: nvme.Disk = undefined;
@@ -79,9 +89,11 @@ var room: task.Room = undefined;
 fn makeStore(what: task.Task) void {
     log.start();
     startDisk().log = &log;
-    task.make(&disk, what, &room, Watcher) catch |failure| fail.stop("store: {s}", .{@errorName(failure)});
+    var whole: Part = .{ .whole = &disk, .first = 0, .count = disk.sectors() };
+    task.make(&whole, what, &room, Watcher) catch |failure| fail.stop("store: {s}", .{@errorName(failure)});
+    // The second opening is a repair and may write as well.
+    _ = task.report(&whole, &room, serial);
     disk.log = null;
-    _ = task.report(&disk, &room, serial);
     log.print();
 }
 
@@ -97,6 +109,21 @@ const Watcher = struct {
     }
 };
 
+/// To be cut off from outside. What is known of it is what it has printed.
+fn live(base: u32, rounds: u32, what: task.Task) void {
+    var whole: Part = .{ .whole = startDisk(), .first = 0, .count = disk.sectors() };
+    serial.print("LIVE\n", .{});
+    task.live(&whole, what, base, rounds, &room, struct {
+        pub fn begins(change: u32) void {
+            serial.print("CHANGE {d}\n", .{change});
+        }
+
+        pub fn confirmed(change: u32) void {
+            serial.print("CONFIRMED {d}\n", .{change});
+        }
+    }, serial) catch |failure| fail.stop("store: {s}", .{@errorName(failure)});
+}
+
 /// Many small disks behind each other on the large one, each as a cut has left it.
 fn checkCuts(count: u32, sectors: u32) void {
     const whole = startDisk();
@@ -104,7 +131,11 @@ fn checkCuts(count: u32, sectors: u32) void {
     for (0..count) |i| {
         serial.print("CUT {d}\n", .{i});
         var part: Part = .{ .whole = whole, .first = i * sectors, .count = sectors };
+        log.start();
+        disk.log = &log;
         task.check(&part, &room, serial);
+        disk.log = null;
+        log.print();
     }
 }
 
@@ -117,12 +148,15 @@ const Part = struct {
         return self.count;
     }
 
+    // The types of the store do not say that its memory begins at a multiple of 4.
     pub fn read(self: *Part, sector: u64, into: []u8) !void {
-        try self.whole.read(try self.place(sector, into.len), into);
+        if (@intFromPtr(into.ptr) % 4 != 0) return error.BadBuffer;
+        try self.whole.read(try self.place(sector, into.len), @alignCast(into));
     }
 
     pub fn write(self: *Part, sector: u64, from: []const u8) !void {
-        try self.whole.write(try self.place(sector, from.len), from);
+        if (@intFromPtr(from.ptr) % 4 != 0) return error.BadBuffer;
+        try self.whole.write(try self.place(sector, from.len), @alignCast(from));
     }
 
     pub fn wait(self: *Part) !void {

@@ -19,11 +19,17 @@ root=$(cd "$(dirname "$0")/.." && pwd)
     model=build/kernel/bin/model
     # A block has to begin at a multiple of its size on the large disk as well.
     sectors=$(( ($($model size "$@") + 7) / 8 * 8 ))
-    tools/cut.py make build/nvme.record build/boot.log "$sectors" build/cuts.img build/cuts.list
-    cp build/cuts.img build/cuts.copy
-    $model check build/cuts.copy build/cuts.list "$sectors" "$@" >build/cuts.model
-    status=0
-    tools/qemu.sh "$accel" 256 "${BOOT_LIMIT:-240}" build/cuts.img \
-        "check $(wc -l <build/cuts.list) $sectors" >build/cuts.log || status=$?
-    [ "$status" -eq 33 ] || { tail -3 build/cuts.log; echo "cuts.sh: the machine ended with $status" >&2; exit 1; }
-    tools/cut.py compare build/cuts.log build/cuts.model build/cuts.img build/cuts.copy' sh "$accel" "$@"
+    part=0
+    while :; do
+        tools/cut.py make build/nvme.record build/boot.log "$sectors" "$part" build/cuts.img build/cuts.list
+        [ -s build/cuts.list ] || break
+        cp build/cuts.img build/cuts.copy
+        $model check build/cuts.copy build/cuts.list "$sectors" "$@" >build/cuts.model
+        status=0
+        tools/qemu.sh "$accel" 256 "${BOOT_LIMIT:-240}" build/cuts.img \
+            "check $(wc -l <build/cuts.list) $sectors" >build/cuts.log || status=$?
+        [ "$status" -eq 33 ] || { tail -3 build/cuts.log; echo "cuts.sh: the machine ended with $status" >&2; exit 1; }
+        tools/cut.py compare build/cuts.log build/cuts.model build/cuts.img build/cuts.copy
+        part=$((part + 1))
+    done
+    [ "$part" -gt 0 ]' sh "$accel" "$@"

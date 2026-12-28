@@ -45,13 +45,28 @@ pub const Room = struct {
     content: [store.files_at_once * store.file_blocks * 4096]u8,
 };
 
-/// Makes a store and then all changes of the list. `watcher` hears of each change before anything of it is
-/// written, and of each confirmation when it has returned.
+/// Makes a store and then all changes of the list.
 pub fn make(disk: anytype, task: Task, room: *Room, watcher: anytype) !void {
     try store.format(disk, task.shape, &room.store);
+    try makeChanges(disk, task.steps, 1, 0, room, watcher);
+}
+
+/// One life of the machine, up to the cut: the first one makes the store, a later one finds and repairs it
+/// and reads the files. Then come the changes of the list, `rounds` times. The number of the first change
+/// is `base` + 1: a content never has the number of an earlier one.
+pub fn live(disk: anytype, task: Task, base: u32, rounds: u32, room: *Room, watcher: anytype, out: anytype) !void {
+    if (base == 0) try store.format(disk, task.shape, &room.store);
+    if (!report(disk, room, out)) return error.NoStore;
+    out.print("OPENED\n", .{});
+    try makeChanges(disk, task.steps, rounds, base, room, watcher);
+}
+
+/// `watcher` hears of each change before anything of it is written, and of each confirmation when it has
+/// returned.
+fn makeChanges(disk: anytype, steps: []const changes.Step, rounds: u32, base: u32, room: *Room, watcher: anytype) !void {
     var s = try store.Store(@TypeOf(disk.*)).open(disk, &room.store);
-    var count: u32 = 0;
-    for (task.steps) |step| switch (step) {
+    var count = base;
+    for (0..rounds) |_| for (steps) |step| switch (step) {
         .change => |ops| {
             count += 1;
             watcher.begins(count);
