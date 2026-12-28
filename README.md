@@ -33,12 +33,12 @@ What is to be tried and how: [plan.md](docs/plan.md).
 
 On a model of a disk, with the power cut after every write and every flush, and every disk tried that is possible then. All tables: [cuts.md](docs/cuts.md).
 
-- Over the old content: of 37588 possible disks after cuts in a list of changes that share their flushes, 36692 have wrong content and nobody notices. With a checksum 36497 are noticed, and 344 are still wrong: two files that belong together, one old and one new.
+- Over the old content: of 36150 possible disks after cuts in a list of changes that share their flushes, 35358 have wrong content and nobody notices. With a checksum 35148 are noticed, and 344 are still wrong: two files that belong together, one old and one new.
 - New blocks first and then the entry: every single file is old or new. Two files are not, if their entries are in different sectors.
 - A journal, copy on write and only append: right on every disk that keeps its promises, also if the repair is cut, once or twice, and in all 1844 sequences of three changes from a small set.
 - Copy on write has two roots, but if the newer one is lost later, the older one leads to blocks that were written over: on 82 of 586 disks wrong content without a word. If those blocks are kept for one more change, on none of 596.
 - Within a change a checksum can take the place of every flush but the last one. After that flush "confirmed" is said, and without it what was confirmed is lost.
-- Journal for the entries: content, entries, one flush, the closing sector, one flush. A third one between content and entries changes nothing.
+- Journal for the entries: content, entries, one flush, the closing sector, one flush. A third one between content and entries changed nothing. If the content goes over the old blocks instead of new ones, only new files, appending and removing are safe. A file that is written over can be half new, and nobody notices.
 - Some flushes of the repair are needed only if the same content is written again after a cut. A list with new content in each change does not find that.
 - A disk that ignores flushes: only append gave old content but never wrong content. Copy on write with a checksum often did not open. All others gave wrong content without a word.
 - One damaged sector later on: without checksums it is handed out. With them a damaged journal looks like a cut, and the store silently goes back to an older state.

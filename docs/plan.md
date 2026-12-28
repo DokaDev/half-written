@@ -33,7 +33,8 @@ What a disk promises and how it is driven: [disk-rules.md](disk-rules.md).
 | in place with a checksum | the same, and the checksum of the content in the entry | the checksum fits |
 | new place | new blocks, flush, then the entry that names them | the sector with the entry is written |
 | journal for everything | blocks and entries into a journal, flush, a sector that closes the group, flush, later to their places | the closing sector is written |
-| journal for the entries | new content to its place first, flush, then only the entries into the journal | the closing sector is written |
+| journal for the entries | new content to its place, only the entries into the journal, flush, a sector that closes the group, flush | the closing sector is written |
+| the same, content over the old | where the file had blocks already, the new content goes over them | the closing sector is written |
 | copy on write | new blocks, new blocks for all that leads to them, flush, then one of two root sectors in turn | the root sector is written |
 | only append | content and entry at the end of one long log, the latest one counts | its checksum fits |
 
