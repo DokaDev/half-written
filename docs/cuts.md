@@ -1,6 +1,6 @@
 # What is left after a cut
 
-The store makes a list of changes on the [model of a disk](plan.md#what-the-disk-promises), and the power fails at every place of it: after each write and after each flush. For each place all disks are tried that are possible then. The store is opened, which repairs it, all files are read and compared with the history of the changes, one more change is made, and the store is opened again. `make cuts` prints the first tables, `make cuts WHAT=repair`, `again`, `shorter`, `sequences`, `left-out` and `damages` the others, and `counts` what each way writes and reads.
+The store makes a list of changes on the [model of a disk](plan.md#what-the-disk-promises), and the power fails at every place of it: after each write and after each flush. For each place all disks are tried that are possible then. The store is opened, which repairs it, all files are read and compared with the history of the changes, one more change is made, and the store is opened again. `make cuts` prints the first tables, `make cuts WHAT=repair`, `again`, `shorter`, `sequences`, `left-out`, `damages` and `nonsense` the others. What each way writes and reads: [counts.md](counts.md).
 
 The numbers are numbers of possible disks. They do not say how often such a disk comes. Above ten million they are rounded. Where there were too many to try, some were chosen: the oldest and the newest content everywhere, all that differ from these in one or two sectors, and 300 random ones. These places are marked.
 
@@ -112,17 +112,17 @@ A flush keeps nothing. Here most places could be tried only in part, so the tabl
 | new place | yes | - | - | yes |
 | new place, checksum | yes | yes | - | yes |
 | journal for everything | yes | yes | - | yes |
-| journal for everything, checksum | yes | - | - | yes |
-| journal for the entries | yes | - | - | yes |
-| journal for the entries, content over the old | yes | - | - | yes |
+| journal for everything, checksum | yes | yes | - | yes |
+| journal for the entries | yes | yes | - | yes |
+| journal for the entries, content over the old | yes | yes | - | yes |
 | journal for the entries, checksum | yes | yes | - | yes |
 | copy on write | yes | - | - | yes |
 | copy on write, checksum | yes | yes | yes | - |
 | copy on write, both roots kept | yes | - | - | yes |
 | copy on write, both roots kept, checksum | yes | yes | yes | - |
-| only append | yes | - | - | - |
+| only append | yes | yes | - | - |
 
-Only append reads a log up to the first record that does not fit, and finds an old state. Copy on write with a checksum has nothing older than its two roots, and if neither leads to something whole, the store does not open. All others gave wrong content without a word.
+Only append reads a log up to the first record that does not fit, finds an old state, and says that something is missing if there is a later record behind it. Copy on write with a checksum has nothing older than its two roots, and if neither leads to something whole, the store does not open. All others gave wrong content without a word.
 
 ## Cut again
 
@@ -138,7 +138,7 @@ The power fails once more at every place of the repair, or twice; or the change 
 | journal for everything, checksum | 0 of 56883 | 0 of 125904 | 0 of 57024 | 0 of 110647 |
 | journal for the entries | 0 of 1588 | 0 of 5854 | 0 of 1742 | 0 of 1874 |
 | journal for the entries, content over the old | 3486 of 5174 | 12842 of 19054 | 9934 of 11950 | 3392 of 5466 |
-| journal for the entries, checksum | 0 of 10860 | 0 of 40212 | 0 of 39480 | 0 of 27572 |
+| journal for the entries, checksum | 0 of 11015 | 0 of 40801 | 0 of 38968 | 0 of 25663 |
 | copy on write | 0 of 420 | 0 of 630 | 0 of 804 | 0 of 840 |
 | copy on write, checksum | 0 of 2554 | 0 of 5514 | 0 of 6681 | 0 of 5268 |
 | copy on write, both roots kept | 0 of 420 | 0 of 630 | 0 of 804 | 0 of 840 |
@@ -158,7 +158,7 @@ No list that somebody thought of: eight kinds of change (a longer file, a shorte
 | new place | 2984: 93 wrong | 98538: 2079 wrong | 55910: 93 wrong | 1.2e7: 2079 wrong |
 | new place, checksum | 6375: 448 wrong | 251172: 20200 wrong | 156279: 1920 wrong | 3.4e7: 575112 wrong |
 | journal for everything | 38884: 0 | 1698180: 0 | 3.5e7: 0 | 9.3e9: 0 |
-| journal for everything, checksum | 83999: 0 | 3654653: 0 | 9.0e7: 0 | not tried, too many |
+| journal for everything, checksum | 83999: 0 | 3654653: 0 | 9.0e7: 0 | 8.2e9: 0 (248 places only in part) |
 | journal for the entries | 12822: 0 | 478114: 0 | 417906: 0 | 9.6e7: 0 |
 | journal for the entries, content over the old | 10955: 6731 wrong | 313036: 207949 wrong | 102526: 76648 wrong, 13535 damage noticed | 4649275: 3743998 wrong, 441389 damage noticed |
 | journal for the entries, checksum | 26161: 0 | 1006536: 0 | 953125: 0 | 2.3e8: 0 |
@@ -176,35 +176,35 @@ Wrong, too old or noticed, of all; "usual" disks, all three lists, four sizes of
 
 | Way | Flush left out | changes | cut in the repair | the same change again | a shorter change after it | only its wait left out: changes |
 |---|---|---|---|---|---|---|
-| journal for the entries, content over the old | before the closing sector | 126673 of 159880 | 7181 of 10435 | 6951 of 10385 | 3763 of 6835 | 62501 of 88728 |
-| journal for the entries, content over the old | the last one, before "confirmed" | 106126 of 123532 | 3380 of 5658 | 2479 of 4084 | 1666 of 3204 | 106129 of 123540 |
+| journal for the entries, content over the old | before the closing sector | 126681 of 159880 | 7191 of 10435 | 7001 of 10413 | 3855 of 6853 | 62509 of 88728 |
+| journal for the entries, content over the old | the last one, before "confirmed" | 106126 of 123532 | 3984 of 6262 | 2640 of 4261 | 1811 of 3365 | 106129 of 123540 |
 | journal for the entries, content over the old | after copying to its place | 52687 of 70056 | 4607 of 7128 | 2614 of 5464 | 1404 of 4452 | 52687 of 70194 |
-| journal for the entries, content over the old | after the start sector | 56574 of 75208 | 3464 of 6151 | 5240 of 10252 | 2273 of 7342 | 56574 of 75288 |
+| journal for the entries, content over the old | after the start sector | 56574 of 75208 | 3578 of 6304 | 5170 of 10263 | 2356 of 7557 | 56574 of 75288 |
 | in place | the last one, before "confirmed" | 5.3e10 of 5.3e10* | 11052 of 11076* | 5667 of 5688* | 5685 of 5703* | 260942 of 263577 |
 | in place, checksum | the last one, before "confirmed" | 2.8e7 of 2.8e7* | 4938 of 5036* | 1958 of 5725* | 6095 of 6169* | 261434 of 263577 |
 | new place | after the content | 10161 of 19497 | 338 of 482 | 334 of 538 | 274 of 490 | 621 of 5249 |
 | new place | the last one, before "confirmed" | 4050 of 8173 | 216 of 292 | 147 of 220 | 146 of 222 | 4050 of 8173 |
 | new place, checksum | the last one, before "confirmed" | 9.6e7 of 9.8e7* | 8839 of 9075* | 2074 of 4398* | 4787 of 4934* | 271056 of 291967 |
 | new place, checksum | after erasing what does not count | 1138 of 19497 | 161 of 916 | 248 of 1995 | 59 of 1850 | 1138 of 19497 |
-| journal for everything | before the closing sector | 8779 of 1873350* | 43055 of 54418* | 30093 of 50677* | 17174 of 33131* | 2795 of 1707626 |
-| journal for everything | the last one, before "confirmed" | 1583388 of 3260926 | 652 of 3164 | 810 of 3220 | 888 of 3854 | 1583388 of 3260930 |
+| journal for everything | before the closing sector | 8787 of 1873350* | 43095 of 54418* | 30277 of 50757* | 17462 of 33159* | 2803 of 1707626 |
+| journal for everything | the last one, before "confirmed" | 1583388 of 3260926 | 1834 of 4346 | 1062 of 3472 | 1140 of 4106 | 1583388 of 3260930 |
 | journal for everything | after copying to its place | 30192 of 1729720 | 66796 of 70015 | 395 of 5549 | 395 of 6443 | 96 of 1669640 |
-| journal for everything | after the start sector | 338 of 1682492 | 70 of 3523 | 64 of 11732 | 64 of 9369 | 338 of 1682524 |
-| journal for everything, checksum | the last one, before "confirmed" | 2.9e18 of 2.9e18 | 31066 of 33606* | 22025 of 22825 | 16739 of 17421 | 3.9e8 of 4.0e8 |
+| journal for everything | after the start sector | 274 of 1682492 | 96 of 3677 | 72 of 10228 | 72 of 11298 | 274 of 1682524 |
+| journal for everything, checksum | the last one, before "confirmed" | 3.9e14 of 3.9e14* | 58770 of 63640* | 22039 of 23592* | 21404 of 22963* | 3.9e8 of 4.0e8 |
 | journal for everything, checksum | after copying to its place | 30192 of 4029146 | 107112 of 116828* | 395 of 25581 | 395 of 18089 | 96 of 3969066 |
-| journal for everything, checksum | after the start sector | 768 of 4000126 | 120 of 9123 | 205 of 52323 | 3 of 42317 | 768 of 4000158 |
-| journal for the entries | before the closing sector | 40365 of 290290 | 3975 of 6829 | 3904 of 6643 | 2464 of 5147 | 2828 of 142466 |
-| journal for the entries | the last one, before "confirmed" | 106703 of 229980 | 1150 of 3091 | 696 of 1965 | 730 of 2045 | 106703 of 229988 |
+| journal for everything, checksum | after the start sector | 384 of 4000126 | 24 of 9321 | 208 of 65753* | 6 of 51846 | 384 of 4000158 |
+| journal for the entries | before the closing sector | 40373 of 290290 | 3985 of 6829 | 3948 of 6665 | 2546 of 5165 | 2836 of 142466 |
+| journal for the entries | the last one, before "confirmed" | 106703 of 229980 | 2055 of 3996 | 895 of 2164 | 929 of 2244 | 106703 of 229988 |
 | journal for the entries | after copying to its place | 96 of 123410 | 2236 of 4852 | 96 of 3354 | 96 of 3494 | 96 of 123548 |
-| journal for the entries | after the start sector | 80 of 128822 | 32 of 2748 | 96 of 5234 | 16 of 5352 | 80 of 128902 |
-| journal for the entries, checksum | the last one, before "confirmed" | 8.9e9 of 9.0e9* | 59400 of 63310* | 55394 of 57618* | 63228 of 64394* | 1.7e7 of 1.7e7 |
-| journal for the entries, checksum | after copying to its place | 96 of 290446 | 4815 of 10755 | 186 of 10253 | 156 of 9623 | 96 of 290584 |
-| journal for the entries, checksum | after the start sector | 24 of 302890 | 24 of 6115 | 189 of 18210 | 41 of 17416 | 24 of 302970 |
+| journal for the entries | after the start sector | 80 of 128822 | 32 of 2784 | 14 of 5268 | 16 of 5480 | 80 of 128902 |
+| journal for the entries, checksum | the last one, before "confirmed" | 6.2e9 of 6.2e9* | 66329 of 71433* | 69069 of 73028* | 60648 of 62317* | 1.7e7 of 1.7e7 |
+| journal for the entries, checksum | after copying to its place | 96 of 290446 | 4969 of 10993 | 186 of 10269 | 156 of 9529 | 96 of 290584 |
+| journal for the entries, checksum | after the start sector | 40 of 302890 | 48 of 6325 | 163 of 21064 | 68 of 19942 | 40 of 302970 |
 | copy on write | after the content | 10353 of 40953 | 502 of 654 | 587 of 814 | 426 of 681 | 689 of 21897 |
 | copy on write | the last one, before "confirmed" | 18183 of 37793 | 322 of 416 | 204 of 294 | 208 of 302 | 18183 of 37793 |
 | copy on write, checksum | the last one, before "confirmed" | 3.5e9 of 3.5e9* | 7775 of 7892* | 3111 of 4870* | 5588 of 5662* | 1201383 of 1242855 |
 | copy on write, checksum | after erasing what does not count | 0 of 40953 | 0 of 601 | 19 of 1498 | 0 of 1540 | 0 of 40953 |
-| only append | the last one, before "confirmed" | 1.2e16 of 1.2e16 | 2596 of 3032 | 1007 of 1338 | 874 of 1132 | 755970 of 2950258 |
+| only append | the last one, before "confirmed" | 5.3e12 of 5.3e12* | 22371 of 22919* | 11895 of 12311* | 11761 of 12092* | 755970 of 2950258 |
 | only append | after copying to its place | 35 of 295048 | 60 of 3760 | 70 of 5123 | 48 of 4631 | 7 of 294789 |
 | only append | after the start sector | 0 of 296554 | 0 of 3027 | 437 of 11470 | 0 of 9190 | 0 of 296594 |
 | copy on write, both roots kept | after the content | 10353 of 40991 | 438 of 590 | 535 of 764 | 392 of 647 | 689 of 21935 |
@@ -219,44 +219,83 @@ Wrong, too old or noticed, of all; "usual" disks, all three lists, four sizes of
 
 ## One damaged sector
 
-Everything was written and confirmed, and later one sector has changed (one bit in one of its 64 words) or cannot be read. Each sector of the store, one at a time:
+Everything was written and confirmed, and later one sector has changed (one bit in one of its 64 words, or all bits), cannot be read, or is misplaced (it has the content of the sector beside it). Each sector of the store, one at a time:
 
 | Way | Sector | tried | no effect | noticed | does not open | older state | wrong and not noticed |
 |---|---|---|---|---|---|---|---|
-| in place | changed | 8256 | 6798 | 23 | 15 | 0 | 1420 |
+| in place | changed | 8385 | 6888 | 29 | 18 | 0 | 1450 |
 |  | unreadable | 129 | 90 | 30 | 9 | 0 | 0 |
-| in place, checksum | changed | 8256 | 6278 | 1952 | 15 | 0 | 11 |
+|  | misplaced | 240 | 176 | 0 | 0 | 0 | 64 |
+| in place, checksum | changed | 8385 | 6368 | 1988 | 18 | 0 | 11 |
 |  | unreadable | 129 | 90 | 30 | 9 | 0 | 0 |
-| new place | changed | 8256 | 6798 | 23 | 15 | 0 | 1420 |
+|  | misplaced | 240 | 176 | 58 | 0 | 0 | 6 |
+| new place | changed | 8385 | 6888 | 29 | 18 | 0 | 1450 |
 |  | unreadable | 129 | 90 | 30 | 9 | 0 | 0 |
-| new place, checksum | changed | 8640 | 6646 | 1433 | 15 | 537 | 9 |
+|  | misplaced | 240 | 177 | 0 | 0 | 0 | 63 |
+| new place, checksum | changed | 8775 | 6742 | 1456 | 18 | 550 | 9 |
 |  | unreadable | 135 | 96 | 23 | 3 | 13 | 0 |
-| journal for everything | changed | 17664 | 15996 | 23 | 21 | 204 | 1420 |
-|  | unreadable | 276 | 161 | 11 | 63 | 41 | 0 |
-| journal for everything, checksum | changed | 17664 | 11609 | 0 | 21 | 5555 | 479 |
-|  | unreadable | 276 | 161 | 11 | 6 | 98 | 0 |
-| journal for the entries | changed | 10752 | 9213 | 23 | 21 | 47 | 1448 |
-|  | unreadable | 168 | 104 | 30 | 18 | 10 | 6 |
-| journal for the entries, content over the old | changed | 10752 | 9213 | 23 | 21 | 19 | 1476 |
-|  | unreadable | 168 | 104 | 30 | 18 | 4 | 12 |
-| journal for the entries, checksum | changed | 10752 | 7496 | 1408 | 21 | 1827 | 0 |
-|  | unreadable | 168 | 104 | 22 | 6 | 36 | 0 |
-| copy on write | changed | 9024 | 7557 | 23 | 15 | 9 | 1420 |
+|  | misplaced | 252 | 184 | 42 | 0 | 17 | 9 |
+| journal for everything | changed | 17940 | 16189 | 211 | 27 | 63 | 1450 |
+|  | unreadable | 276 | 161 | 42 | 63 | 10 | 0 |
+|  | misplaced | 522 | 371 | 62 | 0 | 28 | 61 |
+| journal for everything, checksum | changed | 17940 | 11587 | 4465 | 213 | 1185 | 490 |
+|  | unreadable | 276 | 161 | 88 | 6 | 21 | 0 |
+|  | misplaced | 522 | 308 | 151 | 0 | 42 | 21 |
+| journal for the entries | changed | 10920 | 9323 | 84 | 27 | 35 | 1451 |
+|  | unreadable | 168 | 104 | 40 | 18 | 6 | 0 |
+|  | misplaced | 306 | 210 | 18 | 0 | 18 | 60 |
+| journal for the entries, content over the old | changed | 10920 | 9323 | 84 | 27 | 12 | 1474 |
+|  | unreadable | 168 | 104 | 40 | 18 | 2 | 4 |
+|  | misplaced | 306 | 209 | 18 | 0 | 11 | 68 |
+| journal for the entries, checksum | changed | 10920 | 7417 | 2300 | 213 | 990 | 0 |
+|  | unreadable | 168 | 104 | 40 | 6 | 18 | 0 |
+|  | misplaced | 306 | 198 | 75 | 0 | 33 | 0 |
+| copy on write | changed | 9165 | 7656 | 29 | 18 | 12 | 1450 |
 |  | unreadable | 141 | 99 | 30 | 9 | 3 | 0 |
-| copy on write, checksum | changed | 9024 | 6513 | 1408 | 271 | 832 | 0 |
+|  | misplaced | 252 | 186 | 0 | 0 | 5 | 61 |
+| copy on write, checksum | changed | 9165 | 6612 | 1430 | 278 | 845 | 0 |
 |  | unreadable | 141 | 99 | 22 | 7 | 13 | 0 |
-| copy on write, both roots kept | changed | 9408 | 7941 | 23 | 15 | 9 | 1420 |
+|  | misplaced | 252 | 186 | 42 | 7 | 17 | 0 |
+| copy on write, both roots kept | changed | 9555 | 8046 | 29 | 18 | 12 | 1450 |
 |  | unreadable | 147 | 105 | 30 | 9 | 3 | 0 |
-| copy on write, both roots kept, checksum | changed | 9408 | 6897 | 1408 | 271 | 832 | 0 |
+|  | misplaced | 264 | 197 | 0 | 0 | 7 | 60 |
+| copy on write, both roots kept, checksum | changed | 9555 | 7002 | 1430 | 278 | 845 | 0 |
 |  | unreadable | 147 | 105 | 22 | 7 | 13 | 0 |
-| only append | changed | 15744 | 8590 | 0 | 21 | 7133 | 0 |
-|  | unreadable | 246 | 113 | 0 | 6 | 127 | 0 |
+|  | misplaced | 264 | 197 | 42 | 8 | 17 | 0 |
+| only append | changed | 15990 | 8482 | 6594 | 213 | 701 | 0 |
+|  | unreadable | 246 | 113 | 114 | 6 | 13 | 0 |
+|  | misplaced | 474 | 224 | 224 | 0 | 26 | 0 |
 
 - Never wrong without a word: only append, copy on write with a checksum, journal for the entries with a checksum.
-- In place and new place with a checksum: a wrong size of the file, because the entry has no checksum of its own.
+- In place and new place with a checksum: a wrong size of the file, because the entry has no checksum of its own, and an entry that belongs to another file.
 - The checksum of the journal for everything is for what is in the journal. After the content was copied to its place nothing protects it.
-- An unreadable sector in the journal for the entries, without a checksum: groups before it count, those after it do not, and the blocks of the older entries belong to other files by then.
-- With a checksum a damaged sector in the journal or the log looks like a cut. The store goes back to an older state and says nothing.
+- If the journal or the log is damaged, what was written after a later confirmation is still behind the damage. A cut never leaves that, so the store says that something is missing. It is counted as noticed, although the files are in an older state.
+- Not said: that the last confirmation itself is damaged, which looks like a cut. Copy on write and new place with a checksum take the older root or the older sector of the table then, and do not say so either.
+- Where the journal or the log has a checksum, the start sector has one too, and any changed bit in it keeps the store from opening. Without one, of 195 changes 9 keep it from opening, and 3 lead to an older state or to wrong content without a word. The other 183 do no harm, but with a checksum the store does not open for these either.
+
+## Whatever is on the disk
+
+Disks that no cut can leave: a finished store in which one to four things were done. Two sectors were exchanged, a sector was taken from an earlier time or filled with random bytes, or one number was changed. On every second disk the checksums were made right again. Not asked was whether the files are right, only that each call gives a result or an error, ends, and touches nothing outside of the store. 200000 disks for each way, each one opened twice:
+
+| Way | opened, of 400000 | changes made | refused | files read | not read | most calls of the disk for one opening or four changes |
+|---|---|---|---|---|---|---|
+| in place | 252088 | 1307016 | 709688 | 1339759 | 1260 | 69 |
+| in place, checksum | 252258 | 1292031 | 726033 | 1322659 | 77471 | 62 |
+| new place | 252940 | 1227265 | 796255 | 1430736 | 1446 | 61 |
+| new place, checksum | 251904 | 1298798 | 716434 | 1399354 | 40075 | 57 |
+| journal for everything | 264126 | 1500649 | 612359 | 1541459 | 198 | 202 |
+| journal for everything, checksum | 225368 | 1244508 | 558436 | 1280790 | 109 | 187 |
+| journal for the entries | 264200 | 1323564 | 790036 | 1373466 | 96 | 131 |
+| journal for the entries, content over the old | 263030 | 1451862 | 652378 | 1403959 | 112 | 136 |
+| journal for the entries, checksum | 225328 | 1128129 | 674495 | 1079908 | 119305 | 213 |
+| copy on write | 326159 | 1638107 | 971165 | 1851093 | 0 | 67 |
+| copy on write, checksum | 244339 | 1232706 | 722006 | 1305163 | 25579 | 69 |
+| copy on write, both roots kept | 325969 | 1651856 | 955896 | 1921039 | 0 | 82 |
+| copy on write, both roots kept, checksum | 274092 | 1409139 | 783597 | 1540934 | 20526 | 72 |
+| only append | 197260 | 1120787 | 457293 | 1089811 | 444 | 124 |
+
+- None of them stops the store or keeps it busy for ever.
+- At first ten of the 14 ways stopped: at numbers near the end of 64 bits, and at places in a record that were not compared with the size of the store.
 
 ## The start sector or a root lost
 
@@ -281,6 +320,6 @@ At every place of the three lists everything written so far is on the disk, and 
 
 ## Not tried
 
-- Two damaged sectors at once.
+- Two damaged sectors at once, except for whether the store stops.
 - A flush left out on other disks than the usual one.
 - More than four sizes of the journal and the log, more than one size of block in this part.

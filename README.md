@@ -31,7 +31,7 @@ What is to be tried and how: [plan.md](docs/plan.md).
 
 ## From trying
 
-On a model of a disk, with the power cut after every write and every flush, and every disk tried that is possible then. All tables: [cuts.md](docs/cuts.md).
+On a model of a disk, with the power cut after every write and every flush, and every disk tried that is possible then. All tables: [cuts.md](docs/cuts.md). What each way writes, reads and flushes: [counts.md](docs/counts.md).
 
 - Over the old content: of 36150 possible disks after cuts in a list of changes that share their flushes, 35358 have wrong content and nobody notices. With a checksum 35148 are noticed, and 344 are still wrong: two files that belong together, one old and one new.
 - New blocks first and then the entry: every single file is old or new. Two files are not, if their entries are in different sectors.
@@ -40,8 +40,11 @@ On a model of a disk, with the power cut after every write and every flush, and 
 - Within a change a checksum can take the place of every flush but the last one. After that flush "confirmed" is said, and without it what was confirmed is lost.
 - Journal for the entries: content, entries, one flush, the closing sector, one flush. A third one between content and entries changed nothing. If the content goes over the old blocks instead of new ones, only new files, appending and removing are safe. A file that is written over can be half new, and nobody notices.
 - Some flushes of the repair are needed only if the same content is written again after a cut. A list with new content in each change does not find that.
-- A disk that ignores flushes: only append gave old content but never wrong content. Copy on write with a checksum often did not open. All others gave wrong content without a word.
-- One damaged sector later on: without checksums it is handed out. With them a damaged journal looks like a cut, and the store silently goes back to an older state.
+- A disk that ignores flushes: only append gave old content but never wrong content, and says so if there is something later behind the gap. Copy on write with a checksum often did not open. All others gave wrong content without a word.
+- One damaged sector later on: without checksums it is handed out. With them the store notices it, but goes back to an older state if it is in the journal or the log. A cut leaves nothing confirmed behind the place where the journal ends, damage does, so the store can say that something is missing. Only if the last confirmation itself is damaged it looks like a cut.
+- A checksum in the start sector of a journal: no changed bit in it leads to an older state any more. The price is that the store does not open after changes that would have done no harm either, and there is only one start sector.
+- Disks with nonsense on them, 200000 for each way: the store gives a result or an error for all. The first run stopped in ten of the 14 ways.
+- One small change by itself is two flushes with a journal or copy on write, one with a checksum in place of the first. 8 changes for one confirmation need as many as one. To find out at the start whether something is missing, the whole journal has to be read.
 
 In the kernel, on the NVMe disk of QEMU:
 
