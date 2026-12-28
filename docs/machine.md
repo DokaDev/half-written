@@ -26,9 +26,28 @@ With KVM, all 14 ways, three lists, blocks of 512 and of 4096 bytes: 84 runs, 49
 | only append | 229: 0 (33/35) | 297: 0 (10/18) | 417: 0 (53/59) | 394: 0 (19/31) | 358: 0 (7/18) | 601: 0 (37/55) |
 
 - The ways that are always right in the [model](cuts.md) are so here too, on every disk.
-- New place, looked at for three of the twelve runs: only two files that belong together, one of them old. Their entries are in different sectors.
+- What the wrong ones are was looked at in five runs. New place, three runs: only two files that belong together, one of them old. Their entries are in different sectors. In place with a checksum, one run: the same, each file fits its own checksum. Content over the old, one run of 761 disks: 356 with old and new content mixed, 82 with content that no change ever wrote, 25 with one of two files old. Never content of another file.
 - The next change worked on every disk and was there after another start.
 - Another run gives slightly different numbers, because the disk of QEMU ends the writes in another order each time.
+
+With TCG, the list "single" and blocks of 512 bytes: 14 runs, 6210 disks, 169255 operations, no difference either.
+
+| Way | 512, single |
+|---|---|
+| in place | 286: 168 wrong (43/47) |
+| in place, checksum | 286: 175 noticed, 3 wrong (43/47) |
+| new place | 149: 2 wrong (59/60) |
+| new place, checksum | 243: 10 wrong (45/47) |
+| journal for everything | 1001: 0 (82/111) |
+| journal for everything, checksum | 1210: 0 (59/98) |
+| journal for the entries | 436: 0 (94/101) |
+| journal for the entries, content over the old | 439: 141 wrong (92/99) |
+| journal for the entries, checksum | 612: 0 (74/88) |
+| copy on write | 260: 0 (71/73) |
+| copy on write, checksum | 399: 0 (55/60) |
+| copy on write, both roots kept | 260: 0 (71/73) |
+| copy on write, both roots kept, checksum | 400: 0 (55/60) |
+| only append | 229: 0 (33/35) |
 
 ## QEMU ended in the middle
 
