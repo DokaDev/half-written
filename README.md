@@ -3,7 +3,7 @@
 Research notes: what is left on a disk if the power fails while a file is being written, x86_64.
 The same changes of the same files, written in several ways, and the power cut at every place.
 
-2026-12-27: started. Nothing is tried yet.
+Not finished: the ways of writing are done and cut in the model of a disk, the kernel is still being tried.
 
 ## Questions
 
@@ -25,6 +25,26 @@ Not looked at: directories and rights, disks that wear out, several disks, sever
 - The NVMe disk of QEMU 10.0.13 reports a write cache and promises that one logical block is written whole. The bit that asks for a write to go past the cache (`FUA`) is defined in its [header](https://github.com/qemu/qemu/blob/v10.0.13/include/block/nvme.h#L741) and used nowhere in the [device](https://github.com/qemu/qemu/blob/v10.0.13/hw/nvme/ctrl.c).
 - QEMU can write down every write and every flush that reaches a disk, in their order and with their data ([blklogwrites](https://github.com/qemu/qemu/blob/v10.0.13/block/blklogwrites.c)).
 
+- What disks promise, and what was measured of real ones: [disk-rules.md](docs/disk-rules.md). How 13 existing systems write: [existing-systems.md](docs/existing-systems.md).
+
 What is to be tried and how: [plan.md](docs/plan.md).
+
+## From trying
+
+On a model of a disk, with the power cut after every write and every flush, and every disk tried that is possible then. All tables: [cuts.md](docs/cuts.md).
+
+- Over the old content: of 37588 possible disks after cuts in a list of changes that share their flushes, 36692 have wrong content and nobody notices. With a checksum 36497 are noticed, and 344 are still wrong: two files that belong together, one old and one new.
+- New blocks first and then the entry: every single file is old or new. Two files are not, if their entries are in different sectors.
+- A journal, copy on write and only append: right on every disk that keeps its promises, also if the repair is cut, once or twice.
+- Within a change a checksum can take the place of every flush but the last one. After that flush "confirmed" is said, and without it what was confirmed is lost.
+- Journal for the entries: content, entries, one flush, the closing sector, one flush. A third one between content and entries changes nothing.
+- Some flushes of the repair are needed only if the same content is written again after a cut. A list with new content in each change does not find that.
+- A disk that ignores flushes: only append gave old content but never wrong content. Copy on write with a checksum often did not open. All others gave wrong content without a word.
+- One damaged sector later on: without checksums it is handed out. With them a damaged journal looks like a cut, and the store silently goes back to an older state.
+
+In the kernel, on the NVMe disk of QEMU:
+
+- The store sends the disk the same writes, waits and flushes as on the model, compared one by one with the record of QEMU.
+- From that record disks were made as a cut would have left them, and the kernel started on them: in place, with a checksum and without, and copy on write with a checksum. It finds and leaves the same as an ordinary program on all of them.
 
 GPL-2.0-or-later.

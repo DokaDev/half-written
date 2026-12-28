@@ -8,9 +8,10 @@ check:
 test:
 	./dev zig build test --summary all
 
-# The power cut at every place of the changes, on every kind of disk. Some minutes.
+# The power cut at every place: changes, repair, again, left-out. Also damages and counts. "changes" takes some minutes.
+WHAT ?= changes
 cuts:
-	./dev zig build cuts -- changes
+	./dev zig build cuts -- $(WHAT)
 
 # In QEMU with the loader of first-light. Needs /dev/kvm; tools/boot.sh tcg does not.
 boot:
