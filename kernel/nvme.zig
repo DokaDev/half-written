@@ -79,7 +79,7 @@ pub const Disk = struct {
     size: u64 = 0,
     facts: Facts,
     uses: [queue.most_under_way]Use = @splat(.write),
-    /// Of the first write that failed since the last wait.
+    /// Of a write that failed since the last wait; of several the one that ended last, like `last_status`.
     write_error: ?Error = null,
     last_status: u15 = 0,
     stopped: bool = false,
@@ -171,7 +171,7 @@ pub const Disk = struct {
         switch (self.uses[ended.id]) {
             .asked => self.uses[ended.id] = .{ .ended = ended.status },
             .write => self.check(ended.status) catch |failure| {
-                if (self.write_error == null) self.write_error = failure;
+                self.write_error = failure;
             },
             .ended => unreachable, // the queue has checked that it was under way
         }
