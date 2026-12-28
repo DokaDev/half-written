@@ -141,6 +141,8 @@ class Life:
                 raise record.Bad(line)
             if words[0] == "FILE" and not self.opened:
                 self.files[int(words[1])] = words[2:]
+            elif words[0] == "LOST":
+                raise record.Bad("the store takes a cut for damage")
             elif words[0] == "OPEN":
                 self.files = {file: ["no store"] for file in range(FILES)}
             elif words[0] == "OPENED":

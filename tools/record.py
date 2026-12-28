@@ -88,9 +88,9 @@ def read_log(text):
 
 
 def compare_with_model(told, text, model):
-    told = told + [line for line in re.findall(r"^((?:FILE|OPEN) .*?)\r?$", text, re.M)]
+    told = told + [line for line in re.findall(r"^(LOST|(?:FILE|OPEN) .*?)\r?$", text, re.M)]
     # What was found in the files stands behind everything else.
-    expected = sorted(model.read_text().splitlines(), key=lambda line: line.startswith(("FILE", "OPEN")))
+    expected = sorted(model.read_text().splitlines(), key=lambda line: line.startswith(("FILE", "OPEN", "LOST")))
     for place, (one, other) in enumerate(itertools.zip_longest(told, expected)):
         if one != other:
             raise Bad(f"line {place}: the kernel has {one}, the model has {other}")

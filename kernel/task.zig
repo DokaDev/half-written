@@ -99,6 +99,8 @@ pub fn report(disk: anytype, room: *Room, out: anytype) bool {
         out.print("OPEN {s}\n", .{@errorName(failure)});
         return false;
     };
+    // The store says that something confirmed is gone, which a cut alone never does.
+    if (s.lost) out.print("LOST\n", .{});
     for (0..files) |file| {
         const content = read(&s, @intCast(file), &room.content) catch |failure| {
             out.print("FILE {d} {s}\n", .{ file, @errorName(failure) });

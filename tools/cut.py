@@ -145,7 +145,7 @@ def split(text):
 
 
 def found_by(cut):
-    return [line.strip() for line in cut.splitlines() if re.match("FILE|OPEN|NEXT|VERDICT", line)]
+    return [line.strip() for line in cut.splitlines() if re.match("FILE|OPEN|LOST|NEXT|VERDICT", line)]
 
 
 def told_by(cut, first=0):
@@ -189,6 +189,8 @@ def compare(serial, model, disk, image):
         verdicts[their[0]] += 1
         if our != their[1:]:
             raise record.Bad(f"disk {number}: the kernel has found {our}, the program {their[1:]}")
+        if "LOST" in our:
+            raise record.Bad(f"disk {number}: the store takes a cut for damage")
         then[after_next(our)] += 1
     if disk.read_bytes()[:image.stat().st_size] != image.read_bytes():
         raise record.Bad("the kernel has left another disk behind than the program")
