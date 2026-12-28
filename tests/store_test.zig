@@ -446,16 +446,24 @@ test "the older root after a start" {
             try s.confirm();
         }
         s = try bench.openAgain();
-        const newer: u32 = @intCast(s.places.start + @as(u32, s.root) * 8);
-        const older: u32 = @intCast(s.places.start + @as(u32, s.root ^ 1) * 8);
-        const was = bench.disk.contentOf(older);
+        // By the numbers of their groups, wherever they are.
+        var newer: ?u32 = null;
+        var older: ?u32 = null;
+        for (@intCast(s.places.start)..@intCast(s.places.table)) |sector| {
+            const bytes: model.Sector align(8) = bench.disk.contents.items[bench.disk.contentOf(@intCast(sector))];
+            const root: *const store.on_disk.Root = @ptrCast(&bytes);
+            if (root.magic != store.on_disk.Root.right_magic) continue;
+            if (root.number == before) newer = @intCast(sector) else older = @intCast(sector);
+        }
+        if (newer == null or older == null) return error.RootIsMissing;
+        const was = bench.disk.contentOf(older.?);
         changes.fill(&content, 0, @intCast(before + 1), 0);
         try s.change(&.{replace(0, &content)});
         try s.confirm();
         // A cut just before the new root, and the newer one of the other two cannot be read.
         bench.disk.cut();
-        bench.disk.decide(older, was);
-        bench.disk.decide(newer, model.unreadable);
+        bench.disk.decide(older.?, was);
+        bench.disk.decide(newer.?, model.unreadable);
         s = try bench.open();
         changes.fill(&content, 0, @intCast(before - 1), 0);
         try expectFile(&s, 0, &content);
