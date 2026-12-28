@@ -8,7 +8,7 @@ check:
 test:
 	./dev zig build test --summary all
 
-# The power cut at every place: changes, repair, again, left-out. Also damages and counts. "changes" takes some minutes.
+# The power cut at every place: changes, repair, again, shorter, sequences, left-out. Also damages and counts. "changes" takes some minutes.
 WHAT ?= changes
 cuts:
 	./dev zig build cuts -- $(WHAT)
