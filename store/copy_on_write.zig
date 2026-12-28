@@ -9,6 +9,11 @@
 //! With the flush it comes before the root, and the root with the higher number counts. With the
 //! checksum all is flushed once: the root has a checksum for each sector of the table and one for
 //! itself, and the root with the higher number counts if everything written for it fits.
+//!
+//! What is written goes over blocks and sectors of the table that only the older root leads to. So
+//! that root is good for nothing once the next group is under way, should the newer one be lost.
+//! `both_roots` leaves these alone for one group more. For that a sector of the table has three
+//! places and not two.
 const std = @import("std");
 const layout = @import("layout.zig");
 const free_blocks = @import("free_blocks.zig");
@@ -46,7 +51,7 @@ pub fn format(disk: anytype, shape: layout.Shape, sector: *align(8) Sector) !voi
     const table_sum = if (shape.way.hasSums()) Sum.hash(sector) else 0;
     const root: *Root = @ptrCast(sector);
     root.* = .{ .id = shape.id };
-    for (root.table[0..shape.tableSectors()], 0..) |*block, i| block.* = .{ .place = @intCast(2 * i), .sum = table_sum };
+    for (root.table[0..shape.tableSectors()], 0..) |*block, i| block.* = .{ .place = @intCast(shape.way.tableCopies() * i), .sum = table_sum };
     if (shape.way.hasSums()) root.sum = root.sumOf();
     try disk.write(shape.places().start, sector);
 }
@@ -61,9 +66,11 @@ pub fn confirm(s: anytype) !void {
     const bytes = std.mem.sliceAsBytes(s.parts.table);
     const root = rootOf(s, 0);
     for (s.parts.changed, root.table[0..s.parts.changed.len], 0..) |*changed, *block, i| {
+        const place = nextPlace(s, i, block.place);
+        if (s.shape.way.keepsBoth()) s.parts.copies[i] = @intCast(block.place % 3);
         if (!changed.*) continue;
         const sector = bytes[i * layout.sector_size ..][0..layout.sector_size];
-        block.place ^= 1;
+        block.place = place;
         block.sum = if (sums) Sum.hash(sector) else 0;
         try s.give(s.places.table + block.place, sector);
         changed.* = false;
@@ -74,6 +81,15 @@ pub fn confirm(s: anytype) !void {
     s.root ^= 1;
     try s.give(s.places.start + s.root, &s.parts.other[0]);
     try s.flush(.last);
+}
+
+/// Where sector `i` of the table goes next if it is at `now`.
+fn nextPlace(s: anytype, i: usize, now: u32) u32 {
+    if (!s.shape.way.keepsBoth()) return now ^ 1;
+    const first: u32 = @intCast(3 * i);
+    for (first..first + 3) |place| {
+        if (place != now and place != first + s.parts.copies[i]) return @intCast(place);
+    } else unreachable;
 }
 
 pub fn open(s: anytype) !void {
@@ -94,17 +110,31 @@ pub fn open(s: anytype) !void {
         try s.give(s.places.start + later, &s.parts.other[later]);
         try s.flush(.erased);
     }
-    if (s.root == 1) s.parts.other[0] = s.parts.other[1];
+    if (s.root == 1) std.mem.swap(Sector, &s.parts.other[0], &s.parts.other[1]);
     s.countBlocks();
     // The entries have the same number, unless the disk lost what it had promised to keep. Then the
     // next root still has to count more than this one.
     s.number = @max(s.number, rootOf(s, 0).number + 1);
+    if (s.shape.way.keepsBoth()) try keepOlder(s, s.root == later and there[later ^ 1]);
+}
+
+/// Finds out what the older root leads to, so that it is not written over.
+fn keepOlder(s: anytype, is_there: bool) !void {
+    for (s.parts.copies, 0..) |*copy, i| {
+        const place = rootOf(s, 0).table[i].place;
+        const older = if (is_there) rootOf(s, 1).table[i].place else place;
+        copy.* = @intCast(older % 3);
+        if (older == place) continue;
+        const sector: *align(8) Sector = @ptrCast(@alignCast(s.parts.spare[0..layout.sector_size]));
+        if (!try s.readIfThere(s.places.table + older, sector)) continue;
+        s.keepBlocks(sector);
+    }
 }
 
 fn canBe(s: anytype, root: *const Root) bool {
     if (root.magic != Root.right_magic or root.id != s.shape.id) return false;
     if (s.shape.way.hasSums() and root.sum != root.sumOf()) return false;
-    for (root.table[0..s.parts.changed.len], 0..) |block, i| if (block.place / 2 != i) return false;
+    for (root.table[0..s.parts.changed.len], 0..) |block, i| if (block.place / s.shape.way.tableCopies() != i) return false;
     return true;
 }
 

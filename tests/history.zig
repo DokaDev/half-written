@@ -234,10 +234,15 @@ pub fn digest(store: anytype, buffer: []u8) !u64 {
 
 /// Whether every file that was in one of `states` is still like that.
 pub fn stillThere(history: *const History, store: anytype, states: *const [files]u64, buffer: []u8) !bool {
-    for (&history.states, states, 0..) |*all, was, i| {
+    for (states, 0..) |was, i| {
         if (was == 0 or i == spare_file) continue;
-        var may = was;
-        if (try readFile(all.items, &may, store, @intCast(i), buffer) == .damaged or may == 0) return false;
+        if (!try oneOf(history, store, @intCast(i), was, buffer)) return false;
     }
     return true;
+}
+
+/// Whether the file has one of these contents.
+pub fn oneOf(history: *const History, store: anytype, file: u32, states: u64, buffer: []u8) !bool {
+    var may = states;
+    return try readFile(history.states[file].items, &may, store, file, buffer) != .damaged and may != 0;
 }

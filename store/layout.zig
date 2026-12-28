@@ -36,14 +36,33 @@ pub const Way = enum(u8) {
     copy_on_write,
     copy_on_write_sum,
     append,
+    /// Copy on write where also everything stays that the older of the two roots leads to.
+    both_roots,
+    both_roots_sum,
+
+    /// How many places on the disk each sector of the table has. A new one never goes where a root
+    /// that has to stay whole leads to.
+    pub fn tableCopies(way: Way) u32 {
+        return switch (way) {
+            .in_place, .in_place_sum, .new_place => 1,
+            .journal, .journal_sum, .journal_entries, .journal_entries_sum => 1,
+            .new_place_sum, .copy_on_write, .copy_on_write_sum => 2,
+            .both_roots, .both_roots_sum => 3,
+            .append => 0,
+        };
+    }
+
+    pub fn keepsBoth(way: Way) bool {
+        return way == .both_roots or way == .both_roots_sum;
+    }
 
     /// The entries hold a checksum for each block, and every read compares it.
     pub fn hasSums(way: Way) bool {
         return switch (way) {
-            .in_place_sum, .new_place_sum, .journal_entries_sum, .copy_on_write_sum, .append => true,
+            .in_place_sum, .new_place_sum, .journal_entries_sum, .copy_on_write_sum, .both_roots_sum, .append => true,
             // The checksum of the journal is over the group; at its place the content has none.
             .journal_sum => false,
-            .in_place, .new_place, .journal, .journal_entries, .copy_on_write => false,
+            .in_place, .new_place, .journal, .journal_entries, .copy_on_write, .both_roots => false,
         };
     }
 };
@@ -81,10 +100,9 @@ pub const Shape = struct {
     }
 
     pub fn places(shape: Shape) Places {
-        const table = shape.tableSectors();
+        const table = shape.tableSectors() * shape.way.tableCopies();
         var places_: Places = switch (shape.way) {
-            .in_place, .in_place_sum, .new_place => .{ .table = 1, .content = 1 + table },
-            .new_place_sum => .{ .table = 1, .content = 1 + 2 * table },
+            .in_place, .in_place_sum, .new_place, .new_place_sum => .{ .table = 1, .content = 1 + table },
             .journal, .journal_sum, .journal_entries, .journal_entries_sum => .{
                 .start = 1,
                 .ring = 2,
@@ -92,7 +110,7 @@ pub const Shape = struct {
                 .table = 2 + shape.journal,
                 .content = 2 + shape.journal + table,
             },
-            .copy_on_write, .copy_on_write_sum => .{ .start = 1, .table = 3, .content = 3 + 2 * table },
+            .copy_on_write, .copy_on_write_sum, .both_roots, .both_roots_sum => .{ .start = 1, .table = 3, .content = 3 + table },
             .append => .{ .start = 1, .ring = 2, .ring_sectors = shape.blocks * shape.block_sectors, .content = 2 },
         };
         // A block does not cross the border of what a disk with sectors of 4096 bytes writes whole.

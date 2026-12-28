@@ -41,7 +41,6 @@ const Bench = struct {
 
     /// Without a cut, so that nothing is open. The memory holds nothing of the store before.
     fn openAgain(bench: *Bench) !Store {
-        // What was given to the disk before an error may still be on its way.
         try bench.disk.wait();
         @memset(bench.memory, 0xaa);
         return bench.open();
@@ -341,7 +340,8 @@ test "after an error of the disk nothing more is written" {
             try testing.expectError(error.Broken, s.change(&.{replace(1, "x")}));
             try testing.expectError(error.Broken, s.confirm());
             try testing.expectEqual(before, bench.disk.counts);
-            s = try bench.openAgain();
+            // Writes that were given before the error are still under way, from this same memory.
+            s = try bench.open();
             // Nobody knows which one, but it has to work again.
             try testing.expect(try s.size(0) == 3 or way == .in_place or way == .in_place_sum);
             try s.change(&.{replace(0, "newer")});
@@ -470,7 +470,7 @@ test "a sector that has changed" {
     for (ways) |way| {
         errdefer std.debug.print("{t}\n", .{way});
         const all_sums = switch (way) {
-            .journal_entries_sum, .copy_on_write_sum, .append => true,
+            .journal_entries_sum, .copy_on_write_sum, .both_roots_sum, .append => true,
             else => false,
         };
         const shape = shapeOf(way);

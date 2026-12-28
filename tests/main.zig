@@ -7,12 +7,15 @@ const cuts = @import("cuts.zig");
 const counts = @import("counts.zig");
 const damages = @import("damages.zig");
 const model = @import("disk.zig");
+const sequences = @import("sequences.zig");
 
 const usage =
     \\cuts <what> [way]
     \\  changes    cut at every place of the changes, all disks
     \\  repair     and once more, then twice more, in the repair
     \\  again      and once more in the same change, made again after the repair
+    \\  shorter    and once more in a shorter change made after the repair
+    \\  sequences  all sequences of two and of three changes from a small set
     \\  left-out   one flush or one wait left out, with all of the above
     \\             With more than one cut in a run, the runs are counted and not the disks.
     \\  counts     writes, sectors, flushes and reads of changes and of the start, and space
@@ -57,6 +60,26 @@ pub fn main(init: std.process.Init) !void {
                     .before_flush = true,
                 }));
             },
+            .shorter => for (changes.lists(512)) |list| for ([_]model.Kind{ .usual, .no_whole_writes }) |kind| {
+                try out.print("{t} {s} {t} shorter change after it: ", .{ way, list.name, kind });
+                try print(out, &try cuts.run(init.gpa, .{
+                    .shape = cuts.shape(way),
+                    .steps = list.steps,
+                    .kind = kind,
+                    .then = .shorter,
+                    .before_flush = true,
+                }));
+            },
+            .sequences => for ([_]model.Kind{ .usual, .no_whole_writes }) |kind| for (2..4) |length| {
+                const result = try sequences.run(init.gpa, .{
+                    .shape = sequences.shape(way),
+                    .steps = &.{},
+                    .kind = kind,
+                    .most_runs = 2_000,
+                }, @intCast(length));
+                try out.print("{t} {t}, all {d} sequences of {d} changes: ", .{ way, kind, result.sequences, length });
+                try print(out, &result.totals);
+            },
             .@"left-out" => try leftOut(init.gpa, out, way),
             .counts => try counts.run(init.gpa, out, way),
             .damages => try damages.run(init.gpa, out, cuts.shape(way), changes.lists(512)),
@@ -65,11 +88,11 @@ pub fn main(init: std.process.Init) !void {
     try out.flush();
 }
 
-const What = enum { changes, repair, again, @"left-out", damages, counts };
+const What = enum { changes, repair, again, shorter, sequences, @"left-out", damages, counts };
 
 fn leftOut(gpa: std.mem.Allocator, out: *std.Io.Writer, way: store.Way) !void {
     for (std.enums.values(store.Flush)) |flush| for ([_]@FieldType(store.LeftOut, "what"){ .flush, .wait }) |what| {
-        for ([_][]const u8{ "changes", "cut in the repair", "same change again" }, 0..) |name, n| {
+        for ([_][]const u8{ "changes", "cut in the repair", "same change again", "shorter change after it" }, 0..) |name, n| {
             var count: u64 = 0;
             var totals: cuts.Totals = .{};
             for (changes.lists(512)) |list| for (0..cuts.sizes(way)) |by| totals.add(&try cuts.run(gpa, .{
@@ -77,7 +100,7 @@ fn leftOut(gpa: std.mem.Allocator, out: *std.Io.Writer, way: store.Way) !void {
                 .steps = list.steps,
                 .left_out = .{ .flush = flush, .what = what, .count = &count },
                 .cuts_in_repair = if (n == 1) 1 else 0,
-                .then = if (n == 2) .same_again else .next_change,
+                .then = if (n == 2) .same_again else if (n == 3) .shorter else .next_change,
                 .before_flush = n > 0,
                 .most_runs = 5_000,
             }));

@@ -200,8 +200,8 @@ test "flushes and writes of one change" {
         const c = filled.disk.counts;
         errdefer std.debug.print("{t} {any}\n", .{ way, c });
         try testing.expectEqual(@as(u64, switch (way) {
-            .in_place, .in_place_sum, .new_place_sum, .journal_sum, .journal_entries_sum, .copy_on_write_sum, .append => 1,
-            .new_place, .journal, .copy_on_write => 2,
+            .in_place, .in_place_sum, .new_place_sum, .journal_sum, .journal_entries_sum, .copy_on_write_sum, .both_roots_sum, .append => 1,
+            .new_place, .journal, .copy_on_write, .both_roots => 2,
             .journal_entries => 3,
         }), c.flushes);
         // The content is one block, and the rest are single sectors.

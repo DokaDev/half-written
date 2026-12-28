@@ -25,6 +25,8 @@ test "asking only for what is read finds the same as trying every disk" {
         for ([_]model.Kind{ .in_order, .usual, .no_whole_writes, .no_whole_sectors }) |kind| {
             // Up to 80000 disks at one place: these two are enough to see that it is counted right.
             if (kind == .no_whole_sectors and way != .in_place and way != .new_place_sum) continue;
+            // More disks than all others together.
+            if (kind == .no_whole_writes and way == .journal_sum) continue;
             var plan: cuts.Plan = .{ .shape = cuts.shape(way), .steps = &few, .kind = kind };
             const asked = try cuts.run(testing.allocator, plan);
             plan.ask_all = true;
@@ -51,7 +53,7 @@ test "places that are left out show nothing else" {
         plan.before_flush = true;
         try sameFound(plan, &all, &try cuts.run(testing.allocator, plan));
 
-        // In the repair: only at a wait or a flush, or before each write too.
+        // The second cut: only before a flush, or before each write too.
         for (cuts.nested) |more| {
             plan.cuts_in_repair = @min(more[0], 1);
             plan.then = more[1];

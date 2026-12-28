@@ -86,6 +86,8 @@ const State = enum(u8) {
     used,
     /// Not needed any more, but what is safe on the disk still names it.
     leaving,
+    /// Only the older of two roots still leads to it.
+    left,
 };
 
 /// The memory of the caller. First everything that goes to the disk, in whole sectors.
@@ -106,7 +108,8 @@ const Parts = struct {
     moved: []u32,
     /// Journals: sectors of the table that are in the journal but not at their place.
     not_home: []bool,
-    /// New place with a checksum: which of its two places a sector of the table has.
+    /// Which of its places a sector of the table has: the one that counts for a new place with a
+    /// checksum, the one that the older root leads to where both roots are kept.
     copies: []u8,
 
     fn take(d: *Divider, shape: Shape) Parts {
@@ -123,7 +126,7 @@ const Parts = struct {
             .blocks = d.take(State, if (shape.way == .append) 0 else shape.blocks),
             .moved = d.take(u32, if (with_content) shape.blocks else 0),
             .not_home = d.take(bool, if (layout.hasJournal(shape.way)) table_sectors else 0),
-            .copies = d.take(u8, if (shape.way == .new_place_sum) table_sectors else 0),
+            .copies = d.take(u8, if (shape.way == .new_place_sum or shape.way.keepsBoth()) table_sectors else 0),
         };
     }
 };
@@ -166,7 +169,7 @@ pub fn format(disk: anytype, shape: Shape, memory: []align(8) u8) !void {
     switch (shape.way) {
         .in_place, .in_place_sum, .new_place, .new_place_sum => {},
         .journal, .journal_sum, .journal_entries, .journal_entries_sum => try journal.format(disk, shape, first),
-        .copy_on_write, .copy_on_write_sum => try copy_on_write.format(disk, shape, first),
+        .copy_on_write, .copy_on_write_sum, .both_roots, .both_roots_sum => try copy_on_write.format(disk, shape, first),
         .append => try append.format(disk, shape, first),
     }
     try disk.wait();
@@ -221,6 +224,7 @@ pub fn Store(comptime Disk: type) type {
         number: u64 = 1,
         free: u32 = 0,
         leaving: u32 = 0,
+        left: u32 = 0,
         ring: ring.Ring = .{},
         /// Journals: the open group as far as it is in the journal.
         group_sectors: u32 = 0,
@@ -260,7 +264,7 @@ pub fn Store(comptime Disk: type) type {
                 .in_place, .in_place_sum => in_place.open(&s),
                 .new_place, .new_place_sum => new_place.open(&s),
                 .journal, .journal_sum, .journal_entries, .journal_entries_sum => journal.open(&s),
-                .copy_on_write, .copy_on_write_sum => copy_on_write.open(&s),
+                .copy_on_write, .copy_on_write_sum, .both_roots, .both_roots_sum => copy_on_write.open(&s),
                 .append => append.open(&s),
             };
             return s;
@@ -306,7 +310,7 @@ pub fn Store(comptime Disk: type) type {
                 .in_place, .in_place_sum => in_place.makeRoom(s, pieces),
                 .new_place, .new_place_sum => new_place.makeRoom(s, pieces),
                 .journal, .journal_sum, .journal_entries, .journal_entries_sum => journal.makeRoom(s, pieces),
-                .copy_on_write, .copy_on_write_sum => copy_on_write.makeRoom(s, pieces),
+                .copy_on_write, .copy_on_write_sum, .both_roots, .both_roots_sum => copy_on_write.makeRoom(s, pieces),
                 .append => append.makeRoom(s, pieces),
             };
             // Making room can move blocks and end a group.
@@ -326,7 +330,7 @@ pub fn Store(comptime Disk: type) type {
                 .in_place, .in_place_sum => in_place.change(s, pieces),
                 .new_place, .new_place_sum => new_place.change(s, pieces),
                 .journal, .journal_sum, .journal_entries, .journal_entries_sum => journal.change(s, pieces),
-                .copy_on_write, .copy_on_write_sum => copy_on_write.change(s, pieces),
+                .copy_on_write, .copy_on_write_sum, .both_roots, .both_roots_sum => copy_on_write.change(s, pieces),
                 .append => append.change(s, pieces),
             };
         }
@@ -351,15 +355,19 @@ pub fn Store(comptime Disk: type) type {
                 .in_place, .in_place_sum => in_place.confirm(s),
                 .new_place, .new_place_sum => new_place.confirm(s),
                 .journal, .journal_sum, .journal_entries, .journal_entries_sum => journal.confirm(s),
-                .copy_on_write, .copy_on_write_sum => copy_on_write.confirm(s),
+                .copy_on_write, .copy_on_write_sum, .both_roots, .both_roots_sum => copy_on_write.confirm(s),
                 .append => append.confirm(s),
             };
             s.open_group = false;
             s.number += 1;
-            for (s.parts.blocks) |*state| {
-                if (state.* == .leaving) state.* = .free;
-            }
-            s.free += s.leaving;
+            const keep = s.shape.way.keepsBoth();
+            for (s.parts.blocks) |*state| state.* = switch (state.*) {
+                .free, .left => .free,
+                .leaving => if (keep) .left else .free,
+                .used => .used,
+            };
+            s.free += if (keep) s.left else s.leaving;
+            s.left = if (keep) s.leaving else 0;
             s.leaving = 0;
         }
 
@@ -547,6 +555,19 @@ pub fn Store(comptime Disk: type) type {
                 for (entry.blocks[0..entry.count(s.shape.blockSize())]) |block| s.parts.blocks[block.place] = .used;
             }
             s.free = @intCast(std.mem.countScalar(State, s.parts.blocks, .free));
+        }
+
+        /// What the entries in this older sector of the table name is not free yet.
+        pub fn keepBlocks(s: *Self, sector: *align(8) const Sector) void {
+            for (@as(*const [layout.entries_in_sector]Entry, @ptrCast(sector))) |*entry| {
+                if (!s.canBe(entry)) continue;
+                for (entry.blocks[0..entry.count(s.shape.blockSize())]) |block| {
+                    if (s.parts.blocks[block.place] != .free) continue;
+                    s.parts.blocks[block.place] = .left;
+                    s.free -= 1;
+                    s.left += 1;
+                }
+            }
         }
 
         fn canBe(s: *const Self, entry: *const Entry) bool {

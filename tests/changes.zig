@@ -3,7 +3,8 @@
 //! operating system.
 const std = @import("std");
 
-/// Files the lists below use. One more is free for whoever wants to change something afterwards.
+/// Files the lists below use. One more is for whoever wants to change something afterwards; the list
+/// "rounds" writes it too.
 pub const files = 7;
 
 pub const Op = struct {

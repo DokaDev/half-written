@@ -7,8 +7,13 @@ const Entry = @import("layout.zig").Entry;
 pub fn makeRoom(s: anytype, pieces: anytype) !void {
     var needed: u32 = 0;
     for (pieces) |*piece| needed += piece.end - piece.first;
-    if (needed > s.free + s.leaving) return error.Full;
-    if (needed > s.free) try s.confirm();
+    if (needed > s.free + s.leaving + s.left) return error.Full;
+    while (needed > s.free) {
+        // For the blocks that the older root leads to there has to be another one, even if there is
+        // nothing new in it.
+        s.open_group = true;
+        try s.confirm();
+    }
 }
 
 pub fn change(s: anytype, pieces: anytype) !void {
