@@ -50,6 +50,7 @@ In the kernel, on the NVMe disk of QEMU:
 
 - The store sends the disk the same writes, waits and flushes as on the model, compared one by one with the record of QEMU.
 - From that record disks were made as a cut would have left them, and the kernel started on them: in place, with a checksum and without, and copy on write with a checksum. It finds and leaves the same as an ordinary program on all of them.
+- QEMU ended with SIGKILL in the middle of the changes, six ways, files looked at 766 times after it: over the old content 33 of 131 are not right, with new blocks 2 of 135, both times one of two files that belong together. The two journals, copy on write and only append: right all 500 times. This does not show whether the flushes are needed, because the host keeps what QEMU has written. [machine.md](docs/machine.md).
 - 35 mistakes put into the driver, one at a time: 28 are noticed, 7 are not, most of them because the disk of QEMU shows no difference. [mistakes.md](docs/mistakes.md).
 
 GPL-2.0-or-later.
