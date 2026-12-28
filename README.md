@@ -47,5 +47,6 @@ In the kernel, on the NVMe disk of QEMU:
 
 - The store sends the disk the same writes, waits and flushes as on the model, compared one by one with the record of QEMU.
 - From that record disks were made as a cut would have left them, and the kernel started on them: in place, with a checksum and without, and copy on write with a checksum. It finds and leaves the same as an ordinary program on all of them.
+- 35 mistakes put into the driver, one at a time: 28 are noticed, 7 are not, most of them because the disk of QEMU shows no difference. [mistakes.md](docs/mistakes.md).
 
 GPL-2.0-or-later.
