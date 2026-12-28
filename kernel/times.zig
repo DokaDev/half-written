@@ -39,6 +39,61 @@ pub fn base(disk: *nvme.Disk) !void {
         flush.* = clock.now() - begin;
     }
     print("flush after nothing", .{}, &ticks);
+
+    // Whether it matters for the flush where the writes before it went.
+    const far = 8 << 20 >> 9;
+    try oneFlush(disk, "1 at a new place", 1, struct {
+        fn places(i: u64) [1]u64 {
+            return .{i * 8};
+        }
+    }.places);
+    try oneFlush(disk, "1 at the same place", 1, struct {
+        fn places(_: u64) [1]u64 {
+            return .{0};
+        }
+    }.places);
+    try oneFlush(disk, "2 side by side", 2, struct {
+        fn places(i: u64) [2]u64 {
+            return .{ i * 8, i * 8 + 1 };
+        }
+    }.places);
+    try oneFlush(disk, "4 side by side", 4, struct {
+        fn places(i: u64) [4]u64 {
+            return .{ i * 8, i * 8 + 1, i * 8 + 2, i * 8 + 3 };
+        }
+    }.places);
+    try oneFlush(disk, "2 new places, 64 KiB apart", 2, struct {
+        fn places(i: u64) [2]u64 {
+            return .{ i * 8, i * 8 + 128 };
+        }
+    }.places);
+    try oneFlush(disk, "2 new places, 8 MiB apart", 2, struct {
+        fn places(i: u64) [2]u64 {
+            return .{ i * 8, far + i * 8 };
+        }
+    }.places);
+    try oneFlush(disk, "1 new place and 1 the same, 64 KiB apart or more", 2, struct {
+        fn places(i: u64) [2]u64 {
+            return .{ 128 + i * 8, 0 };
+        }
+    }.places);
+    try oneFlush(disk, "1 new place and 1 the same, 8 MiB apart", 2, struct {
+        fn places(i: u64) [2]u64 {
+            return .{ far + i * 8, 0 };
+        }
+    }.places);
+}
+
+/// Writes of 512 bytes, all under way at once, and one flush.
+fn oneFlush(disk: *nvme.Disk, comptime name: []const u8, comptime count: usize, comptime places: fn (u64) [count]u64) !void {
+    for (&ticks, 0..) |*time, i| {
+        const begin = clock.now();
+        for (places(i)) |sector| try disk.write(sector, content[0..store.sector_size]);
+        try disk.wait();
+        try disk.flush();
+        time.* = clock.now() - begin;
+    }
+    print("one flush for writes of 512: " ++ name, .{}, &ticks);
 }
 
 pub fn ofWay(disk: anytype, way: store.Way, room: *task.Room) !void {
