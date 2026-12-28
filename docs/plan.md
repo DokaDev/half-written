@@ -17,7 +17,7 @@ The files have numbers in place of names. The size of a file and the place of it
 | no whole writes | as usual, but the sectors of a longer write that had not ended may be mixed, or give an error when read |
 | no whole sectors | any sector that is not safe may be mixed or unreadable, also after a write of its own |
 | ignores flushes | as usual, but a flush keeps nothing |
-| damages | one sector that was safe has changed or cannot be read |
+| damages | one sector that was safe has changed, cannot be read, or has the content of the one beside it |
 
 "Usual" and "no whole writes" are what the ways of writing are made for. The first is what one sees if only the machine is stopped and not the disk. The last three promise less than any manual and are there to see what breaks. Disks that ignored flushes or damaged old data have been [measured](disk-rules.md#real-disks).
 
@@ -38,12 +38,14 @@ What a disk promises and how it is driven: [disk-rules.md](disk-rules.md).
 | copy on write | new blocks, new blocks for all that leads to them, flush, then one of two root sectors in turn | the root sector is written |
 | only append | content and entry at the end of one long log, the latest one counts | its checksum fits |
 
-Where a flush could be replaced by a checksum over what was to be flushed, both forms exist. In the journal for the entries this means a checksum over the content too: one over the journal alone does not say whether the content is there.
+Where a flush could be replaced by a checksum over what was to be flushed, both forms exist. In the journal for the entries this means a checksum over the content too: one over the journal alone does not say whether the content is there. Where the journal or the log has a checksum, its start sector has one as well.
 
 Two rules that are easy to forget, both found in [other systems](existing-systems.md):
 
 - Before the space of a journal is used again, what was copied from it to its place has to be flushed.
 - A block that has become free is not used before the change that freed it is confirmed. With two roots the older one then leads to blocks that are written over; one change later it does not. Both forms are tried.
+
+A journal or a log that ends too early looks like a cut. To tell damage from it, the rest is read as well. A group is begun only after the one before it is safe, so a sector with a higher number than the missing group has means that this group was confirmed and is damaged. In the log several records can be under way at once, so each one says which was the last safe one when it was written.
 
 ## Changes
 
@@ -83,7 +85,8 @@ What comes out is sorted: right, older than confirmed, wrong and noticed, wrong 
 - Each wait before a flush: the flush does not cover a write that has not ended.
 - The checksum, the number of the version, the order of the two last steps.
 - A flush that the disk ignores.
-- Each sector in use, one at a time, changed or unreadable after everything had been written: is wrong content handed out?
+- Each sector in use, one at a time, changed, unreadable or misplaced after everything had been written: is wrong content handed out?
+- Disks that no cut and no single damage can leave: does the store give a result or an error for each, and does it end?
 - Mistakes are put into the store and into the driver, one at a time, to see whether the checks notice.
 
 ## Measurements
