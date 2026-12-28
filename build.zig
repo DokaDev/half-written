@@ -17,9 +17,13 @@ pub fn build(b: *std.Build) void {
     addStore(b, store, false);
     _ = b.addModule("changes", .{ .root_source_file = b.path("tests/changes.zig"), .imports = &.{.{ .name = "store", .module = store }} });
 
-    // Two programs, because they run at the same time.
+    // Three programs, because they run at the same time.
     const test_step = b.step("test", "Run the tests on this machine");
-    for ([_][2][]const u8{ .{ "test-store", "tests/tests.zig" }, .{ "test-cuts", "tests/cuts_test.zig" } }) |program| {
+    for ([_][2][]const u8{
+        .{ "test-store", "tests/tests.zig" },
+        .{ "test-cuts", "tests/cuts_test.zig" },
+        .{ "test-nonsense", "tests/nonsense.zig" },
+    }) |program| {
         const tests = b.addTest(.{ .name = program[0], .root_module = testModule(b, program[1], .debug) });
         test_step.dependOn(&b.addRunArtifact(tests).step);
     }

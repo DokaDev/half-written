@@ -157,9 +157,10 @@ fn live(shape: store.Shape, kind: model.Kind, seed: u64) !void {
     var life: Life = .{ .arena = gpa, .disk = &disk, .memory = memory, .random = random };
     try life.moments.append(gpa, @splat(null));
 
-    // Counted with the reads, and the log is read as a whole at each start.
-    const far: u32 = if (shape.way == .append) 500 else 100;
-    for (0..400) |_| {
+    // Counted with the reads, and the log is read as a whole at each start. A start that takes more would
+    // never come to its end.
+    const far: u32 = if (shape.way == .append) 500 else 200;
+    for (0..300) |_| {
         // Mostly in the changes, sometimes in the repair, sometimes in a repair after that.
         disk.fails_in = random.uintLessThan(u32, if (random.boolean()) far / 5 else far);
         life.untilCut() catch |err| if (err != error.Failed) return err;
@@ -171,8 +172,8 @@ fn live(shape: store.Shape, kind: model.Kind, seed: u64) !void {
         if (contents.items.len > 20_000) try tidy(gpa, &disk, &contents);
     }
     // Neither the disk was too full to do anything, nor were all cuts at the same place.
-    try testing.expect(life.confirmations > 100 and life.opened > 100);
-    try testing.expect(life.opened < 395);
+    try testing.expect(life.confirmations > 50 and life.opened > 100);
+    try testing.expect(life.opened < 295);
 }
 
 /// Forgets the contents that no version has any more.

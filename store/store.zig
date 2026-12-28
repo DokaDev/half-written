@@ -39,6 +39,16 @@ const Entry = layout.Entry;
 const Sector = layout.Sector;
 const Sum = layout.Sum;
 
+/// For the tests that make checksums right again on disks that no store has written.
+pub const on_disk = struct {
+    pub const Super = layout.Super;
+    pub const Entry = layout.Entry;
+    pub const Header = journal.Header;
+    pub const Record = append.Record;
+    pub const Root = copy_on_write.Root;
+    pub const Sum = layout.Sum;
+};
+
 pub const Change = struct {
     file: u32,
     what: union(enum) {
@@ -575,9 +585,9 @@ pub fn Store(comptime Disk: type) type {
         pub fn countBlocks(s: *Self) void {
             @memset(s.parts.blocks, .free);
             for (s.parts.table) |*entry| {
-                s.number = @max(s.number, entry.number +| 1);
+                if (entry.number <= layout.most_number) s.number = @max(s.number, entry.number + 1);
                 if (!s.canBe(entry)) {
-                    entry.state = Entry.damaged;
+                    entry.* = .{ .state = Entry.damaged };
                     continue;
                 }
                 for (entry.blocks[0..entry.count(s.shape.blockSize())]) |block| s.parts.blocks[block.place] = .used;
@@ -598,11 +608,12 @@ pub fn Store(comptime Disk: type) type {
             }
         }
 
-        fn canBe(s: *const Self, entry: *const Entry) bool {
+        pub fn canBe(s: *const Self, entry: *const Entry) bool {
+            if (entry.number > layout.most_number) return false;
             if (entry.state == Entry.gone) return true;
             if (entry.state != Entry.there or entry.size > layout.file_blocks * s.shape.blockSize()) return false;
             for (entry.blocks[0..entry.count(s.shape.blockSize())]) |block| {
-                if (block.place >= s.shape.blocks) return false;
+                if (block.place >= if (s.shape.way == .append) s.places.ring_sectors else s.shape.blocks) return false;
             }
             return true;
         }

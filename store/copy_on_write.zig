@@ -20,7 +20,7 @@ const free_blocks = @import("free_blocks.zig");
 const Sector = layout.Sector;
 const Sum = layout.Sum;
 
-const Root = extern struct {
+pub const Root = extern struct {
     magic: u64 = right_magic,
     id: u64,
     number: u64 = 0,
@@ -29,9 +29,9 @@ const Root = extern struct {
     /// Where the sectors of the table are, counted from the first place for one.
     table: [layout.most_table_sectors]layout.Block = @splat(.{}),
 
-    const right_magic = 0x91d3c65a0e7bf482;
+    pub const right_magic = 0x91d3c65a0e7bf482;
 
-    fn sumOf(root: *const Root) u32 {
+    pub fn sumOf(root: *const Root) u32 {
         var copy = root.*;
         copy.sum = 0;
         return Sum.hash(std.mem.asBytes(&copy));
@@ -136,7 +136,7 @@ fn keepOlder(s: anytype, is_there: bool) !void {
 }
 
 fn canBe(s: anytype, root: *const Root) bool {
-    if (root.magic != Root.right_magic or root.id != s.shape.id) return false;
+    if (root.magic != Root.right_magic or root.id != s.shape.id or root.number > layout.most_number) return false;
     if (s.shape.way.hasSums() and root.sum != root.sumOf()) return false;
     for (root.table[0..s.parts.changed.len], 0..) |block, i| if (block.place / s.shape.way.tableCopies() != i) return false;
     return true;

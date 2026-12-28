@@ -36,7 +36,7 @@ const Start = extern struct {
     const right_magic = 0xe05b7d1c94a62f38;
 };
 
-const Record = extern struct {
+pub const Record = extern struct {
     magic: u64 = right_magic,
     id: u64,
     number: u64,
@@ -51,9 +51,9 @@ const Record = extern struct {
     files: [layout.files_at_once]u32 = @splat(0),
     entries: [layout.files_at_once]Entry = @splat(.{}),
 
-    const right_magic = 0x2f96a3ce58d7041b;
+    pub const right_magic = 0x2f96a3ce58d7041b;
 
-    fn sumOf(record: *const Record) u32 {
+    pub fn sumOf(record: *const Record) u32 {
         var copy = record.*;
         copy.sum = 0;
         return Sum.hash(std.mem.asBytes(&copy));
@@ -229,6 +229,7 @@ pub fn open(s: anytype) !void {
     const start = @as(*const Start, @ptrCast(@alignCast(&s.parts.other[0]))).*;
     const in_all = s.places.ring_sectors;
     if (start.magic != Start.right_magic or start.tail >= in_all or start.end >= in_all) return error.NoStore;
+    if (@max(start.before, start.lowest) > layout.most_number) return error.NoStore;
     @memset(s.parts.table, .{});
     s.ring.tail = start.tail;
     s.log.before = start.before;
@@ -264,7 +265,9 @@ fn safeIn(s: anytype, sector: *align(8) const Sector) u64 {
 fn canBe(s: anytype, record: *const Record) bool {
     if (record.magic != Record.right_magic or record.id != s.shape.id or record.sum != record.sumOf()) return false;
     if (record.count > layout.files_at_once) return false;
-    for (record.files[0..record.count]) |file| if (file >= s.shape.files) return false;
+    for (record.files[0..record.count], record.entries[0..record.count]) |file, *entry| {
+        if (file >= s.shape.files or !s.canBe(entry)) return false;
+    }
     return record.sectors < longest(s);
 }
 

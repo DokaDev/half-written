@@ -43,7 +43,7 @@ const Start = extern struct {
 
 const Run = extern struct { home: u32 = 0, sectors: u32 = 0 };
 
-const Header = extern struct {
+pub const Header = extern struct {
     magic: u64 = right_magic,
     id: u64,
     number: u64,
@@ -55,8 +55,8 @@ const Header = extern struct {
     reserved: u32 = 0,
     runs: [most_runs]Run = @splat(.{}),
 
-    const right_magic = 0xc8427de1960b35fa;
-    const Kind = enum(u32) { sectors = 1, end = 2, _ };
+    pub const right_magic = 0xc8427de1960b35fa;
+    pub const Kind = enum(u32) { sectors = 1, end = 2, _ };
 };
 
 /// Enough for the blocks of a change, and for every second sector of the table.
@@ -239,7 +239,7 @@ pub fn open(s: anytype) !void {
     @memset(s.parts.not_home, false);
     try s.get(s.places.start, &s.parts.other[0]);
     const start = @as(*const Start, @ptrCast(@alignCast(&s.parts.other[0]))).*;
-    if (start.magic != Start.right_magic or start.tail >= s.places.ring_sectors) return error.NoStore;
+    if (start.magic != Start.right_magic or start.tail >= s.places.ring_sectors or start.number > layout.most_number) return error.NoStore;
 
     s.ring.tail = start.tail;
     s.number = start.number;
@@ -314,8 +314,8 @@ fn groupAt(s: anytype, tail: u32, offset: u32, number: u64) !?u32 {
         if (header.number != number) return null;
         switch (header.kind) {
             .sectors => {},
-            // On a damaged disk an end can be where it does not belong.
-            .end => return if (header.count == length) length + 1 else null,
+            // On a damaged disk an end can be where it does not belong, also alone.
+            .end => return if (length > 0 and header.count == length) length + 1 else null,
             _ => return null,
         }
         if (header.count > most_runs) return null;
@@ -323,8 +323,8 @@ fn groupAt(s: anytype, tail: u32, offset: u32, number: u64) !?u32 {
         for (header.runs[0..header.count]) |run| {
             if (run.home < s.places.table or run.home >= s.places.end or run.sectors > s.places.end - run.home) return null;
             sectors += run.sectors;
+            if (offset + length + 1 + sectors >= s.places.ring_sectors) return null;
         }
-        if (offset + length + 1 + sectors >= s.places.ring_sectors) return null;
         length += 1;
         if (hasSum(s) and !try sumFits(s, ring.after(s, tail, offset + length), sectors)) return null;
         length += sectors;

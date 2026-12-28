@@ -31,6 +31,10 @@ pub const entries_in_sector = sector_size / @sizeOf(Entry);
 /// In sectors, from sector 0 to the first root, from there to the second and to the table.
 pub const root_distance = 8;
 
+/// Every group has the number after the one before it; the log goes on at the next multiple of 2^32 at
+/// each start. No store comes up to here: a higher number on the disk is damage.
+pub const most_number = 1 << 62;
+
 /// `_sum`: a checksum takes the place of the flush before the step that makes a change count.
 pub const Way = enum(u8) {
     in_place,

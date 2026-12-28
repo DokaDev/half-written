@@ -7,6 +7,7 @@ const cuts = @import("cuts.zig");
 const counts = @import("counts.zig");
 const damages = @import("damages.zig");
 const model = @import("disk.zig");
+const nonsense = @import("nonsense.zig");
 const sequences = @import("sequences.zig");
 
 const usage =
@@ -20,6 +21,7 @@ const usage =
     \\             With more than one cut in a run, the runs are counted and not the disks.
     \\  counts     writes, sectors, flushes and reads of changes and of the start, and space
     \\  damages    each sector changed or unreadable after everything was written
+    \\  nonsense   disks that no cut can leave: the store must not panic or run forever
     \\
 ;
 
@@ -71,11 +73,6 @@ pub fn main(init: std.process.Init) !void {
                 }));
             },
             .sequences => for ([_]model.Kind{ .usual, .no_whole_writes }) |kind| for (2..4) |length| {
-                if (way == .journal_sum and kind == .no_whole_writes and length == 3) {
-                    // All others together take less time.
-                    try out.print("{t} {t}, sequences of {d} changes: not tried, too many disks\n", .{ way, kind, length });
-                    continue;
-                }
                 const result = try sequences.run(init.gpa, .{
                     .shape = sequences.shape(way),
                     .steps = &.{},
@@ -88,12 +85,17 @@ pub fn main(init: std.process.Init) !void {
             .@"left-out" => try leftOut(init.gpa, out, way),
             .counts => try counts.run(init.gpa, out, way),
             .damages => try damages.run(init.gpa, out, cuts.shape(way), changes.lists(512)),
+            .nonsense => {
+                const result = try nonsense.run(init.gpa, way, 2, 200_000);
+                try out.print("{t} nonsense: disks {d} | opened {d} changes made {d} refused {d} files read {d} not read {d} | most calls of the disk {d}\n", .{ way, result.disks, result.opened, result.changed, result.refused, result.read, result.unreadable, result.most_calls });
+                try out.flush();
+            },
         }
     }
     try out.flush();
 }
 
-const What = enum { changes, repair, again, shorter, sequences, @"left-out", damages, counts };
+const What = enum { changes, repair, again, shorter, sequences, @"left-out", damages, counts, nonsense };
 
 fn leftOut(gpa: std.mem.Allocator, out: *std.Io.Writer, way: store.Way) !void {
     for (std.enums.values(store.Flush)) |flush| for ([_]@FieldType(store.LeftOut, "what"){ .flush, .wait }) |what| {
