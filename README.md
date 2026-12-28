@@ -36,7 +36,7 @@ On a model of a disk, with the power cut after every write and every flush, and 
 - Over the old content: of 37588 possible disks after cuts in a list of changes that share their flushes, 36692 have wrong content and nobody notices. With a checksum 36497 are noticed, and 344 are still wrong: two files that belong together, one old and one new.
 - New blocks first and then the entry: every single file is old or new. Two files are not, if their entries are in different sectors.
 - A journal, copy on write and only append: right on every disk that keeps its promises, also if the repair is cut, once or twice, and in all 1844 sequences of three changes from a small set.
-- Copy on write has two roots, but if the newer one is lost later, the older one leads to blocks that were written over: at 82 of 586 places wrong content without a word. If those blocks are kept for one more change, at none of 596.
+- Copy on write has two roots, but if the newer one is lost later, the older one leads to blocks that were written over: on 82 of 586 disks wrong content without a word. If those blocks are kept for one more change, on none of 596.
 - Within a change a checksum can take the place of every flush but the last one. After that flush "confirmed" is said, and without it what was confirmed is lost.
 - Journal for the entries: content, entries, one flush, the closing sector, one flush. A third one between content and entries changes nothing.
 - Some flushes of the repair are needed only if the same content is written again after a cut. A list with new content in each change does not find that.
