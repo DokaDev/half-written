@@ -468,6 +468,30 @@ test "a cut while a store is made" {
     };
 }
 
+test "an end where the next group would begin" {
+    for (ways) |way| {
+        if (!store.hasJournal(way)) continue;
+        errdefer std.debug.print("{t}\n", .{way});
+        const shape = shapeOf(way);
+        var bench: Bench = undefined;
+        try bench.init(shape);
+        defer bench.deinit();
+        var s = try bench.open();
+        try s.change(&.{replace(0, "content")});
+        try s.confirm();
+        var sector: model.Sector align(8) = @splat(0);
+        const end: *store.on_disk.Header = @ptrCast(&sector);
+        end.* = .{ .id = shape.id, .number = s.number, .kind = .end };
+        try bench.disk.write(s.places.ring + s.ring.head, &sector);
+        s = try bench.openAgain();
+        try expectFile(&s, 0, "content");
+        try s.change(&.{replace(0, "new")});
+        try s.confirm();
+        s = try bench.openAgain();
+        try expectFile(&s, 0, "new");
+    }
+}
+
 test "one bit in the start sector" {
     for ([_]Way{ .journal_sum, .journal_entries_sum, .append }) |way| {
         errdefer std.debug.print("{t}\n", .{way});
