@@ -19,7 +19,7 @@ The files have numbers in place of names. The size of a file and the place of it
 | ignores flushes | as usual, but a flush keeps nothing |
 | damages | one sector that was safe has changed, cannot be read, or has the content of the one beside it |
 
-"Usual" and "no whole writes" are what the ways of writing are made for. The first is what one sees if only the machine is stopped and not the disk. The last three promise less than any manual and are there to see what breaks. Disks that ignored flushes or damaged old data have been [measured](disk-rules.md#real-disks).
+"Usual" and "no whole writes" are what the ways of writing are made for. The first is what one sees if only the machine is stopped and not the disk. The last three promise less than NVMe does and are there to see what breaks. Disks that ignored flushes or damaged old data have been [measured](disk-rules.md#real-disks).
 
 NVMe promises "old or new" only for a write of as many blocks as the disk names, one with the disk of QEMU. What is left of a longer write that was cut off is not said, "each sector old or new" is only the usual reading. So the sector that makes a change count is always a write of its own.
 

@@ -1,8 +1,8 @@
 # What is left after a cut
 
-The store makes a list of changes on the [model of a disk](plan.md#what-the-disk-promises), and the power fails at every place of it: after each write and after each flush. For each place all disks are tried that are possible then. The store is opened, which repairs it, all files are read and compared with the history of the changes, one more change is made, and the store is opened again. `make cuts` prints the first tables, `make cuts WHAT=repair`, `again`, `shorter`, `sequences`, `left-out`, `damages` and `nonsense` the others. What each way writes and reads: [counts.md](counts.md).
+The store makes a list of changes on the [model of a disk](plan.md#what-the-disk-promises), and the power fails at every place of it: after each write and after each flush. For each place all disks are covered that are possible then. One run of the store stands for all disks that differ only in sectors it has not read, so there are far fewer runs than disks. On a short list this found the same as trying each disk by itself. The store is opened, which repairs it, all files are read and compared with the history of the changes, one more change is made, and the store is opened again. `make cuts` prints the first tables, `make cuts WHAT=repair`, `again`, `shorter`, `sequences`, `left-out`, `damages` and `nonsense` the others. What each way writes and reads: [counts.md](counts.md).
 
-The numbers are numbers of possible disks. They do not say how often such a disk comes. Above ten million they are rounded. Where there were too many to try, some were chosen: the oldest and the newest content everywhere, all that differ from these in one or two sectors, and 300 random ones. These places are marked.
+The numbers are numbers of possible disks. They do not say how often such a disk comes. Above ten million they are rounded. Where one place needed more than 20000 runs (for the short sequences 2000, with a flush left out 5000), some disks were chosen: the oldest and the newest content everywhere, all that differ from these in one or two sectors, and 300 random ones. These places are marked.
 
 8 files, blocks of 512 bytes, a journal of 48 sectors (for the entries 12), a log of 80. Three lists of changes:
 
@@ -14,7 +14,7 @@ The numbers are numbers of possible disks. They do not say how often such a disk
 
 "Checksum" means: in place of all flushes of a change but the last one, see [plan.md](plan.md#ways-to-write).
 
-"Wrong" is content that the file never had at one moment, that belongs to another file, or two files changed together of which only one is new, and the store hands it out as if it were right. "Damage noticed": the store says that it cannot give the file. "Too old": right, but from before the last confirmation.
+"Wrong" is content that the file never had at one moment, that belongs to another file, or two files changed together of which only one is new, and the store hands it out as if it were right. Also counted there: the change made after the cut fails, is lost or spoils another file. "Damage noticed": the store says that it cannot give the file. "Too old": right, but from before the last confirmation.
 
 ## Disks that keep their promises
 
@@ -103,7 +103,7 @@ Also a sector that was written alone may be mixed or unreadable:
 
 Only copy on write is right everywhere, because it has two roots and needs only one. The journals and the log have one start sector. If that one is torn, the store does not open.
 
-A flush keeps nothing. Here most places could be tried only in part, so the table says only what was seen at all:
+A flush keeps nothing. Here nearly half of the places could be tried only in part, so the table says only what was seen at all:
 
 | Way | older than confirmed | damage noticed | does not open | wrong and not noticed |
 |---|---|---|---|---|
@@ -122,20 +122,20 @@ A flush keeps nothing. Here most places could be tried only in part, so the tabl
 | copy on write, both roots kept, checksum | yes | yes | yes | - |
 | only append | yes | yes | - | - |
 
-Only append reads a log up to the first record that does not fit, finds an old state, and says that something is missing if there is a later record behind it. Copy on write with a checksum has nothing older than its two roots, and if neither leads to something whole, the store does not open. All others gave wrong content without a word.
+Only append reads a log up to the first record that does not fit, finds an old state, and says that something is missing if there is a later record behind it. Copy on write with a checksum has nothing older than its two roots, and if neither leads to something whole, the store does not open. The journal for the entries with a checksum gave no wrong content, but in 125 of the chosen disks the next change was confirmed and then gone. In place and new place with a checksum: every file whole, but one of two that belong together old. The ways without a checksum, but for only append, and the journal for everything with one gave wrong content that nobody notices, also content of other files.
 
 ## Cut again
 
-The power fails once more at every place of the repair, or twice; or the change that was lost is made again with the same content; or a new file of 40 bytes is made. These changes are cut at every place too. Runs, not disks, for both kinds of disks that keep their promises, all three lists:
+The power fails once more in the repair, or twice; or the change that was lost is made again with the same content; or a new file of 40 bytes is made. These changes are cut too. The first cut is just before a flush or at the end, the second just before a flush: what can be on the disk at another place can be there at the next one of these too, because only a flush takes anything away. Runs, not disks, for both kinds of disks that keep their promises, all three lists. The first number is all that is not right, also what is noticed or too old. With a star: some places only in part.
 
 | Way | cut once in the repair | twice | the same change again | a shorter change after it |
 |---|---|---|---|---|
-| in place | 5910 of 6516 | 8715 of 9624 | 16225 of 17718 | 5572 of 6509 |
-| in place, checksum | 20132 of 20536 | 30048 of 30654 | 69879 of 71322 | 43909 of 44519 |
+| in place | 5910 of 6516* | 8715 of 9624* | 16225 of 17718* | 5572 of 6509* |
+| in place, checksum | 20132 of 20536* | 30048 of 30654* | 69879 of 71322* | 43909 of 44519* |
 | new place | 64 of 484 | 96 of 726 | 52 of 856 | 32 of 872 |
 | new place, checksum | 1006 of 7248 | 2208 of 19738 | 6290 of 32696 | 270 of 9603 |
 | journal for everything | 0 of 3512 | 0 of 12987 | 0 of 16238 | 0 of 21121 |
-| journal for everything, checksum | 0 of 56883 | 0 of 125904 | 0 of 57024 | 0 of 110647 |
+| journal for everything, checksum | 0 of 56883* | 0 of 125904* | 0 of 57024* | 0 of 110647* |
 | journal for the entries | 0 of 1588 | 0 of 5854 | 0 of 1742 | 0 of 1874 |
 | journal for the entries, content over the old | 3486 of 5174 | 12842 of 19054 | 9934 of 11950 | 3392 of 5466 |
 | journal for the entries, checksum | 0 of 11015 | 0 of 40801 | 0 of 38968 | 0 of 25663 |
@@ -143,9 +143,9 @@ The power fails once more at every place of the repair, or twice; or the change 
 | copy on write, checksum | 0 of 2554 | 0 of 5514 | 0 of 6681 | 0 of 5268 |
 | copy on write, both roots kept | 0 of 420 | 0 of 630 | 0 of 804 | 0 of 840 |
 | copy on write, both roots kept, checksum | 0 of 2420 | 0 of 5214 | 0 of 6766 | 0 of 4842 |
-| only append | 0 of 12720 | 0 of 41340 | 0 of 53456 | 0 of 58719 |
+| only append | 0 of 12720 | 0 of 41340 | 0 of 53456* | 0 of 58719 |
 
-The wrong ones of "new place" are pairs again. A repair that was cut and begun again always led to the same files as one that was not cut.
+The wrong ones of "new place" are pairs again. Where the result was right or noticed, a repair that was cut and begun again led to the same files as one that was not cut.
 
 ## All short sequences
 
@@ -214,8 +214,8 @@ Wrong, too old or noticed, of all; "usual" disks, all three lists, four sizes of
 
 - For "new place" the pairs of the first table are in all numbers: 24 disks without a checksum, 1138 with one.
 - Journal for the entries had one more flush at first, between the content and the entries. Without it nothing was wrong on 124568 disks, because the one before the closing sector covers the content as well. So it was taken out. Since then the one after the start sector is needed, which had shown nothing before.
-- After erasing: what does not count and is not erased fits again if the same content is written once more. Only the last kind of cut finds this, and the same is true for the start sector of the log.
-- A flush without waiting for the writes before it is as wrong as no flush, only less often. For the log, after copying, this shows only with logs of a certain length: the last record that is moved has to be one that is still needed. With 80 to 77 sectors it never was, with 67 it is.
+- After erasing: what does not count and is not erased fits again if the same content is written once more. Only the same change made again finds this, and the same is true for the start sector of the log.
+- A flush without waiting for the writes before it is as wrong as no flush, only less often. For the log, after copying, this shows only with logs of a certain length: the last record that is moved has to be one that is still needed. With 80, 79 and 78 sectors it never was, with 67 it is.
 
 ## One damaged sector
 
@@ -266,12 +266,12 @@ Everything was written and confirmed, and later one sector has changed (one bit 
 |  | unreadable | 246 | 113 | 114 | 6 | 13 | 0 |
 |  | misplaced | 474 | 224 | 224 | 0 | 26 | 0 |
 
-- Never wrong without a word: only append, copy on write with a checksum, journal for the entries with a checksum.
+- Never wrong and not noticed: only append, copy on write with a checksum, journal for the entries with a checksum.
 - In place and new place with a checksum: a wrong size of the file, because the entry has no checksum of its own, and an entry that belongs to another file.
 - The checksum of the journal for everything is for what is in the journal. After the content was copied to its place nothing protects it.
 - If the journal or the log is damaged, what was written after a later confirmation is still behind the damage. A cut never leaves that, so the store says that something is missing. It is counted as noticed, although the files are in an older state.
 - Not said: that the last confirmation itself is damaged, which looks like a cut. Copy on write and new place with a checksum take the older root or the older sector of the table then, and do not say so either.
-- Where the journal or the log has a checksum, the start sector has one too, and any changed bit in it keeps the store from opening. Without one, of 195 changes 9 keep it from opening, and 3 lead to an older state or to wrong content without a word. The other 183 do no harm, but with a checksum the store does not open for these either.
+- Where the journal or the log has a checksum, the start sector has one too, and with each of the 195 changes tried in it the store does not open. Without one, of 195 changes 9 keep it from opening, and 3 lead to an older state or to wrong content that is not noticed. The other 183 do no harm, but with a checksum the store does not open for these either.
 
 ## Whatever is on the disk
 
@@ -294,7 +294,7 @@ Disks that no cut can leave: a finished store in which one to four things were d
 | copy on write, both roots kept, checksum | 274092 | 1409139 | 783597 | 1540934 | 20526 | 72 |
 | only append | 197260 | 1120787 | 457293 | 1089811 | 444 | 124 |
 
-- None of them stops the store or keeps it busy for ever.
+- With none of them the store stops or fails to come to an end.
 - At first ten of the 14 ways stopped: at numbers near the end of 64 bits, and at places in a record that were not compared with the size of the store.
 
 ## The start sector or a root lost
