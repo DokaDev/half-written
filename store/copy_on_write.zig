@@ -96,7 +96,9 @@ pub fn open(s: anytype) !void {
     }
     if (s.root == 1) s.parts.other[0] = s.parts.other[1];
     s.countBlocks();
-    s.number = rootOf(s, 0).number + 1;
+    // The entries have the same number, unless the disk lost what it had promised to keep. Then the
+    // next root still has to count more than this one.
+    s.number = @max(s.number, rootOf(s, 0).number + 1);
 }
 
 fn canBe(s: anytype, root: *const Root) bool {

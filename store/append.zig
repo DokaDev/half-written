@@ -147,12 +147,14 @@ pub fn confirm(s: anytype) !void {
 }
 
 /// Moves what is needed of the oldest records to the end, until there is enough room or no room
-/// for another one to be moved. After a cut in here the room for moving can be in use already, but
-/// then nothing is needed any more of the first records, and passing these takes no room.
+/// for another one to be moved. An eighth of the log at least, because each call costs two flushes.
+/// After a cut in here the room for moving can be in use already, but then nothing is needed any
+/// more of the first records, and passing these takes no room.
 fn moveOldest(s: anytype, needed: u32) !void {
     const in_all = s.places.ring_sectors;
+    const least = @min(in_all / 8, s.ring.used);
     var freed: u32 = 0;
-    while (s.ring.used - freed + needed + longest(s) > in_all) {
+    while (freed < least or s.ring.used - freed + needed + longest(s) > in_all) {
         try s.settle();
         const old: *Record = @ptrCast(@alignCast(&s.parts.other[1]));
         try ring.read(s, s.ring.tail, &s.parts.other[1]);

@@ -85,14 +85,16 @@ pub const Reason = enum {
     next_fails,
     next_lost,
     next_spoils,
+    /// A repair that was cut and done again leads to other files than one that was not cut.
+    repair_differs,
 };
 
 pub const Found = struct {
     verdict: Verdict = .right,
     reason: Reason = .none,
-    /// All files as they were at one and the same moment. The plan asks this only of those that
-    /// belong together.
-    one_moment: bool = true,
+    /// Set if all files are as they were at one and the same moment: the last such one. The plan
+    /// asks this only of those that belong together.
+    moment: ?u32 = null,
     /// For each file the states it may be in, a bit for each. 0: damaged.
     states: [files]u64 = @splat(0),
 
@@ -135,11 +137,11 @@ pub fn look(history: *const History, store: anytype, begun: u32, confirmed: u32,
         const before = any(states_one, one, 0, pair.change - 1) and any(states_other, other, 0, pair.change - 1);
         if (!after and !before) found.worse(.not_noticed, .apart);
     }
-    found.one_moment = for (confirmed..begun + 1) |moment| {
+    for (confirmed..begun + 1) |moment| {
         for (&history.states, found.states) |*all, may| {
             if (may != 0 and !any(all.items, may, @intCast(moment), @intCast(moment))) break;
-        } else break true;
-    } else false;
+        } else found.moment = @intCast(moment);
+    }
     return found;
 }
 
@@ -201,6 +203,33 @@ fn whatIsIt(bytes: []const u8, file: u32) Reason {
         if (from.file != file) return .other_file;
     }
     return reason;
+}
+
+/// A number for all files as the store returns them.
+pub fn digest(store: anytype, buffer: []u8) !u64 {
+    var hash: std.hash.Wyhash = .init(0);
+    for (0..files) |i| {
+        const file: u32 = @intCast(i);
+        const size = store.size(file) catch {
+            hash.update("damaged");
+            continue;
+        };
+        const length: u32 = size orelse std.math.maxInt(u32);
+        hash.update(std.mem.asBytes(&length));
+        var at: u32 = 0;
+        while (at < size orelse 0) {
+            const got = store.read(file, at, buffer) catch |err| switch (err) {
+                error.Damaged, error.Unreadable => {
+                    hash.update("damaged");
+                    break;
+                },
+                else => return err,
+            };
+            hash.update(buffer[0..got]);
+            at += @intCast(got);
+        }
+    }
+    return hash.final();
 }
 
 /// Whether every file that was in one of `states` is still like that.

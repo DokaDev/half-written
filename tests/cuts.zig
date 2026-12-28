@@ -33,8 +33,45 @@ pub const Plan = struct {
     random_runs: u32 = 300,
     /// Looks at every sector right after the cut, so that each run stands for one disk.
     ask_all: bool = false,
-    next_change: bool = true,
+    then: enum {
+        nothing,
+        /// Fills what is free with a new file and starts once more.
+        next_change,
+        /// Makes the change again that was lost, with the same bytes, or the next one of the list,
+        /// and cuts the power in it at every place too.
+        same_again,
+    } = .next_change,
+    /// Only the places just before a flush, and the end. What can be on the disk at an earlier
+    /// place can be there at the next one of these as well, because only a flush takes away
+    /// anything, and no more is confirmed there.
+    before_flush: bool = false,
+    cut_everywhere: bool = false,
 };
+
+/// So small that the journal and the log begin again at their first sector in the list "rounds".
+pub fn shape(way: store.Way) store.Shape {
+    return smaller(way, 0);
+}
+
+/// Where a new group or record comes to lie over an old one depends on the size, and with it what
+/// can go wrong there.
+pub fn sizes(way: store.Way) u32 {
+    return if (way == .append or store.hasJournal(way)) 4 else 1;
+}
+
+pub fn smaller(way: store.Way, by: u32) store.Shape {
+    return .{
+        .way = way,
+        .block_sectors = 1,
+        .files = 8,
+        .blocks = if (way == .append) 80 - by else 40,
+        .journal = if (way == .journal_entries or way == .journal_entries_sum) 12 - by else 48 - by,
+        .id = 1,
+    };
+}
+
+/// A cut in the repair, once more in the one after it, and the same change made again.
+pub const nested = [_]struct { u32, @FieldType(Plan, "then") }{ .{ 2, .next_change }, .{ 0, .same_again } };
 
 pub const Totals = struct {
     /// Places where all possible disks were tried, and how many these were.
@@ -49,7 +86,6 @@ pub const Totals = struct {
     sampled: [verdicts]f64 = @splat(0),
     sampled_reasons: [reasons]f64 = @splat(0),
     runs: u64 = 0,
-    most_unsafe: u32 = 0,
 
     fn count(totals: *Totals, leaf: Leaf, weight: f64) void {
         totals.disks += weight;
@@ -58,12 +94,12 @@ pub const Totals = struct {
         if (leaf.verdict == .right and !leaf.one_moment) totals.different_moments += weight;
     }
 
-    fn add(totals: *Totals, other: *const Totals) void {
-        totals.disks += other.disks;
-        totals.different_moments += other.different_moments;
-        totals.runs += other.runs;
-        for (&totals.by_verdict, other.by_verdict) |*to, from| to.* += from;
-        for (&totals.by_reason, other.by_reason) |*to, from| to.* += from;
+    pub fn add(totals: *Totals, other: *const Totals) void {
+        inline for (@typeInfo(Totals).@"struct".field_names) |name| {
+            if (@typeInfo(@FieldType(Totals, name)) == .array) {
+                for (&@field(totals, name), @field(other, name)) |*to, from| to.* += from;
+            } else @field(totals, name) += @field(other, name);
+        }
     }
 
     pub fn of(totals: *const Totals, verdict: Verdict) f64 {
@@ -78,7 +114,9 @@ pub const Totals = struct {
     }
 };
 
-const Leaf = struct { verdict: Verdict, reason: Reason, one_moment: bool = true };
+pub const Leaf = struct { verdict: Verdict, reason: Reason, one_moment: bool = true };
+
+const none = model.not_asked;
 
 const Mark = struct { begun: u32, confirmed: u32 };
 
@@ -118,7 +156,7 @@ pub const Cutter = struct {
             .contents = contents,
             .before = try .init(gpa, .usual, @intCast(store.sectorsNeeded(plan.shape)), contents),
             .memory = try arena.allocator().alignedAlloc(u8, .@"8", store.memoryNeeded(plan.shape)),
-            .content = try arena.allocator().alloc(u8, store.file_blocks * block_size),
+            .content = try arena.allocator().alloc(u8, store.files_at_once * store.file_blocks * block_size),
             .buffer = try arena.allocator().alloc(u8, block_size),
         };
         cutter.arena = arena;
@@ -174,12 +212,16 @@ pub const Cutter = struct {
         var disk: Disk = try .init(c.gpa, c.plan.kind, count, c.contents);
         defer disk.deinit();
         try disk.copy(&c.before);
-        try c.place(&disk, 0, &totals);
+        if (!c.plan.before_flush) try c.place(&disk, 0, &totals);
         for (c.operations.items, 1..) |operation, n| {
             disk.strict = false;
             try disk.repeat(operation);
-            // Nothing new can be on the disk after a wait, only more can be confirmed.
-            if (operation == .wait and std.meta.eql(c.markAt(n), c.markAt(n - 1))) continue;
+            if (c.plan.before_flush) {
+                if (n < c.operations.items.len and c.operations.items[n] != .flush) continue;
+            } else {
+                // Nothing new can be on the disk after a wait, only more can be confirmed.
+                if (operation == .wait and std.meta.eql(c.markAt(n), c.markAt(n - 1))) continue;
+            }
             try c.place(&disk, n, &totals);
         }
         return totals;
@@ -212,7 +254,7 @@ pub const Cutter = struct {
             totals.add(&here);
             totals.places += 1;
             // Each possible disk was counted once and only once.
-            if (c.plan.cuts_in_repair == 0 and @abs(here.disks - possible) > possible * 1e-9) return error.CountIsWrong;
+            if (!c.isNested() and @abs(here.disks - possible) > possible * 1e-9) return error.CountIsWrong;
             return;
         }
         totals.sampled_places += 1;
@@ -231,6 +273,12 @@ pub const Cutter = struct {
         }
     }
 
+    /// The power fails more than once: then the runs are counted, not the disks. Each still stands
+    /// for all disks that differ only where nobody has looked.
+    fn isNested(c: *const Cutter) bool {
+        return c.plan.cuts_in_repair > 0 or c.plan.then == .same_again;
+    }
+
     /// Null: more than allowed.
     fn runs(c: *Cutter, start: *const Disk, mark: Mark, mode: Mode) !?Totals {
         var totals: Totals = .{};
@@ -241,11 +289,15 @@ pub const Cutter = struct {
         var choices: Choices = .init(mode);
         disk.choices = &choices;
         disk.strict = c.plan.left_out == null;
+        disk.cut_everywhere = c.plan.cut_everywhere;
+        if (c.plan.cuts_in_repair > 0) disk.decided = try c.gpa.alloc(u32, start.sectors());
+        defer if (disk.decided) |decided| c.gpa.free(decided);
         while (true) {
             c.contents.shrinkRetainingCapacity(contents);
             try disk.copy(start);
-            const found = try c.leaf(&disk, mark);
-            totals.count(found, if (mode == .all) disk.stands_for else 1);
+            if (disk.decided) |decided| @memset(decided, none);
+            const found = try c.leaf(&disk, start, mark);
+            totals.count(found, if (mode == .all and !c.isNested()) disk.stands_for else 1);
             totals.runs += 1;
             if (!choices.next()) return totals;
             if (totals.runs == c.plan.most_runs) return null;
@@ -253,7 +305,7 @@ pub const Cutter = struct {
     }
 
     /// One cut: what is found after it.
-    fn leaf(c: *Cutter, disk: *Disk, mark: Mark) !Leaf {
+    fn leaf(c: *Cutter, disk: *Disk, start: *const Disk, mark: Mark) !Leaf {
         if (c.plan.kind == .in_order) disk.cut();
         if (c.plan.ask_all) for (0..disk.sectors()) |sector| disk.ask(@intCast(sector));
         disk.cuts_left = c.plan.cuts_in_repair;
@@ -264,12 +316,74 @@ pub const Cutter = struct {
                 else => return .{ .verdict = .nothing_readable, .reason = .nothing_readable },
             }
         };
+        const was_cut_again = disk.cuts_left < c.plan.cuts_in_repair;
         disk.cuts_left = 0;
         const found = try history_.look(&c.history, &s, mark.begun, mark.confirmed, c.buffer);
-        var leaf_: Leaf = .{ .verdict = found.verdict, .reason = found.reason, .one_moment = found.one_moment };
-        if (!c.plan.next_change or @backingInt(found.verdict) > @backingInt(Verdict.noticed)) return leaf_;
-        if (try c.nextChange(disk, &s, &found.states)) |reason| leaf_ = .{ .verdict = .not_noticed, .reason = reason };
+        const leaf_: Leaf = .{ .verdict = found.verdict, .reason = found.reason, .one_moment = found.moment != null };
+        if (@backingInt(found.verdict) > @backingInt(Verdict.noticed)) return leaf_;
+        const files = if (was_cut_again) try history_.digest(&s, c.buffer) else 0;
+        const reason = switch (c.plan.then) {
+            .nothing => null,
+            .next_change => try c.nextChange(disk, &s, &found.states),
+            .same_again => return if (found.moment) |moment| c.sameAgain(disk, &s, moment) else leaf_,
+        };
+        if (reason) |wrong| return .{ .verdict = .not_noticed, .reason = wrong };
+        if (was_cut_again and !try c.sameWithoutCut(disk, start, files)) return .{ .verdict = .not_noticed, .reason = .repair_differs };
         return leaf_;
+    }
+
+    /// The first repair once more on the same disk, this time to its end. Where nobody has looked,
+    /// the oldest and then the newest content.
+    fn sameWithoutCut(c: *Cutter, cut: *const Disk, start: *const Disk, files: u64) !bool {
+        var disk: Disk = try .init(c.gpa, c.plan.kind, @intCast(start.sectors()), c.contents);
+        defer disk.deinit();
+        inline for (.{ .oldest, .newest }) |from| {
+            try disk.copy(start);
+            for (cut.decided.?, 0..) |content, sector| if (content != none) disk.decide(@intCast(sector), content);
+            var choices: Choices = .init(.{ .few = .{ .from = from, .most = 0 } });
+            disk.choices = &choices;
+            disk.strict = cut.strict;
+            var s = c.openStore(&disk) catch return false;
+            if (try history_.digest(&s, c.buffer) != files) return false;
+        }
+        return true;
+    }
+
+    fn sameAgain(c: *Cutter, disk: *Disk, s: *Store, moment: u32) !Leaf {
+        if (moment == c.history.last) return .{ .verdict = .right, .reason = .none };
+        const version = moment + 1;
+        var number: u32 = 0;
+        const ops = for (c.plan.steps) |step| {
+            if (step != .change) continue;
+            number += 1;
+            if (number == version) break step.change;
+        } else unreachable;
+        disk.cuts_left = 1;
+        var confirmed = moment;
+        if (c.changeAndConfirm(s, ops, version)) {
+            confirmed = version;
+        } else |err| if (err != error.PowerFailed) return .{ .verdict = .not_noticed, .reason = .next_fails };
+        disk.cuts_left = 0;
+        disk.cut();
+        var again = c.openStore(disk) catch return .{ .verdict = .nothing_readable, .reason = .nothing_readable };
+        const found = try history_.look(&c.history, &again, version, confirmed, c.buffer);
+        return .{ .verdict = found.verdict, .reason = found.reason, .one_moment = found.moment != null };
+    }
+
+    fn changeAndConfirm(c: *Cutter, s: *Store, ops: []const changes.Op, version: u32) !void {
+        try makeChange(s, ops, version, c.content);
+        try s.confirm();
+    }
+
+    /// What becomes of the files if one sector of the finished store has another content.
+    pub fn damaged(c: *Cutter, whole: *const Disk, sector: u32, content: u32) !Leaf {
+        const contents = c.contents.items.len;
+        defer c.contents.shrinkRetainingCapacity(contents);
+        var disk: Disk = try .init(c.gpa, .usual, @intCast(whole.sectors()), c.contents);
+        defer disk.deinit();
+        try disk.copy(whole);
+        disk.decide(sector, content);
+        return c.leaf(&disk, whole, c.end);
     }
 
     fn repair(c: *Cutter, disk: *Disk) !Store {
@@ -284,7 +398,7 @@ pub const Cutter = struct {
         const file = history_.spare_file;
         const version = c.history.last + 1;
         const content = content: {
-            var length: usize = c.content.len;
+            var length: usize = store.file_blocks * c.buffer.len;
             while (length > 0) : (length -= c.buffer.len) {
                 const content = c.content[0..length];
                 changes.fill(content, file, version, 0);

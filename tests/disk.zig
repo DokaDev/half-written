@@ -60,7 +60,8 @@ pub const Counts = struct {
 };
 
 const none = std.math.maxInt(u32);
-const unreadable = none - 1;
+pub const unreadable = none - 1;
+pub const not_asked = none;
 /// Number of possible disks. Exact up to 2^53.
 pub const Number = f64;
 
@@ -97,6 +98,10 @@ pub const Disk = struct {
     /// How many more times the power may fail, each time just before a flush. The contents that
     /// are possible at an earlier place are possible there as well: only a flush takes any away.
     cuts_left: u32 = 0,
+    /// Also before each write. To see that this adds nothing.
+    cut_everywhere: bool = false,
+    /// If asked for: which content a sector had after the first cut, or `not_asked`.
+    decided: ?[]u32 = null,
     /// Off for a store that leaves out a wait on purpose.
     strict: bool = true,
     /// After so many more operations one fails, without having done anything.
@@ -217,6 +222,9 @@ pub const Disk = struct {
         }
         const version = &d.versions.items[d.newest[sector]];
         version.older = none;
+        if (d.decided) |decided| if (version.from_first) {
+            decided[sector] = version.content;
+        };
         return version.content;
     }
 
@@ -262,6 +270,7 @@ pub const Disk = struct {
     pub fn write(d: *Disk, sector: u64, from: []const u8) Error!void {
         const first = try d.range(sector, from.len);
         try d.fail();
+        if (d.cut_everywhere) try d.maybeFail();
         const content: u32 = @intCast(d.contents.items.len);
         for (0..from.len / sector_size) |i|
             try d.contents.append(d.gpa, from[i * sector_size ..][0..sector_size].*);
@@ -414,6 +423,19 @@ pub const Disk = struct {
         if (one == other) return true;
         if (one == unreadable or other == unreadable) return false;
         return std.mem.eql(u8, &d.contents.items[one], &d.contents.items[other]);
+    }
+
+    /// Of a sector where nothing is open.
+    pub fn contentOf(d: *const Disk, sector: u32) u32 {
+        return d.versions.items[d.newest[sector]].content;
+    }
+
+    /// After a cut: makes a sector have this content.
+    pub fn decide(d: *Disk, sector: u32, content: u32) void {
+        d.tidy = false;
+        const version = &d.versions.items[d.newest[sector]];
+        version.content = content;
+        version.older = none;
     }
 
     /// Decides now what this sector has.

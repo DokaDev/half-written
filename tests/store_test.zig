@@ -4,6 +4,7 @@
 const std = @import("std");
 const store = @import("store");
 const changes = @import("changes");
+const Choices = @import("choices.zig").Choices;
 const model = @import("disk.zig");
 const Disk = model.Disk;
 const Store = store.Store(Disk);
@@ -348,5 +349,168 @@ test "after an error of the disk nothing more is written" {
             s = try bench.openAgain();
             try expectFile(&s, 0, "newer");
         } else return error.NeverSucceeded;
+    }
+}
+
+test "a journal that fills up in the middle of a group" {
+    for (ways) |way| {
+        if (!store.hasJournal(way)) continue;
+        errdefer std.debug.print("{t}\n", .{way});
+        var shape = shapeOf(way);
+        shape.files = 40;
+        shape.journal = 14;
+        var bench: Bench = undefined;
+        try bench.init(shape);
+        defer bench.deinit();
+        var s = try bench.open();
+        var content: [40][512]u8 = undefined;
+        for (0..3) |round| {
+            // Each of these is small enough, all of them together are not.
+            for (&content, 0..) |*one, file| {
+                changes.fill(one, @intCast(file), @intCast(1 + round), 0);
+                try s.change(&.{replace(@intCast(file), one)});
+                for (content[0 .. file + 1], 0..) |*earlier, i| try expectFile(&s, @intCast(i), earlier);
+            }
+            try s.confirm();
+            s = try bench.openAgain();
+            for (&content, 0..) |*one, file| try expectFile(&s, @intCast(file), one);
+        }
+        // A change that needs more than the whole journal.
+        if (way == .journal or way == .journal_sum) {
+            var large: [11 * 512]u8 = undefined;
+            changes.fill(&large, 0, 9, 0);
+            try testing.expectError(error.TooLarge, s.change(&.{replace(0, large[0 .. 11 * 512])}));
+            try expectFile(&s, 0, &content[0]);
+            try s.change(&.{replace(0, large[0 .. 10 * 512])});
+            try s.confirm();
+            s = try bench.openAgain();
+            try expectFile(&s, 0, large[0 .. 10 * 512]);
+        }
+    }
+}
+
+test "a new store in the place of an older one" {
+    for (ways) |way| {
+        errdefer std.debug.print("{t}\n", .{way});
+        var shape = shapeOf(way);
+        var bench: Bench = undefined;
+        try bench.init(shape);
+        defer bench.deinit();
+        var s = try bench.open();
+        var content: [700]u8 = undefined;
+        for (0..12) |n| {
+            changes.fill(&content, @intCast(n % 5), @intCast(1 + n), 0);
+            try s.change(&.{replace(@intCast(n % 5), &content)});
+            try s.confirm();
+        }
+        shape.id += 1;
+        try store.format(&bench.disk, shape, bench.memory);
+        // Each start uses other numbers, and none of them may find anything of the older store.
+        for (0..14) |_| {
+            s = try bench.openAgain();
+            for (0..8) |file| try expectFile(&s, @intCast(file), null);
+        }
+        try s.change(&.{replace(2, "new")});
+        try s.confirm();
+        for (0..14) |_| {
+            s = try bench.openAgain();
+            for (0..8) |file| try expectFile(&s, @intCast(file), if (file == 2) "new" else null);
+        }
+    }
+}
+
+test "a cut while a store is made" {
+    for (ways) |way| for ([_]model.Kind{ .usual, .no_whole_writes }) |kind| {
+        errdefer std.debug.print("{t} {t}\n", .{ way, kind });
+        var shape = shapeOf(way);
+        var bench: Bench = undefined;
+        try bench.init(shape);
+        defer bench.deinit();
+        const gpa = bench.arena.allocator();
+        var s = try bench.open();
+        try s.change(&.{replace(1, "old")});
+        try s.confirm();
+        shape.id += 1;
+        bench.disk.kind = kind;
+        var results: [3]u32 = @splat(0);
+        var disk: Disk = try .init(gpa, kind, @intCast(bench.disk.sectors()), bench.disk.contents);
+        for (0..100) |fails| {
+            try disk.copy(&bench.disk);
+            disk.strict = true;
+            disk.fails_in = @intCast(fails);
+            const result = store.format(&disk, shape, bench.memory);
+            const ended = disk.fails_in != null;
+            disk.fails_in = null;
+            if (ended) {
+                try result;
+            } else try testing.expectError(error.Failed, result);
+            var cut: Disk = try .init(gpa, kind, @intCast(disk.sectors()), disk.contents);
+            for (0..20) |seed| {
+                var choices: Choices = .init(.{ .random = .{ .seed = seed, .runs = 1 } });
+                try cut.copy(&disk);
+                cut.choices = &choices;
+                cut.cut();
+                var again = Store.open(&cut, bench.memory) catch |err| {
+                    try testing.expect(!ended and (err == error.NoStore or err == error.Unreadable));
+                    results[0] += 1;
+                    continue;
+                };
+                const is_old = again.shape.id != shape.id;
+                results[if (is_old) 1 else 2] += 1;
+                try testing.expect(!ended or !is_old);
+                for (0..8) |file| try expectFile(&again, @intCast(file), if (is_old and file == 1) "old" else null);
+            }
+            if (ended) break;
+        } else return error.NeverEnds;
+        for (results) |count| try testing.expect(count > 0);
+    };
+}
+
+test "a sector that has changed" {
+    for (ways) |way| {
+        errdefer std.debug.print("{t}\n", .{way});
+        const all_sums = switch (way) {
+            .journal_entries_sum, .copy_on_write_sum, .append => true,
+            else => false,
+        };
+        const shape = shapeOf(way);
+        var bench: Bench = undefined;
+        try bench.init(shape);
+        defer bench.deinit();
+        var s = try bench.open();
+        var history: std.ArrayList([]const u8) = .empty;
+        const gpa = bench.arena.allocator();
+        for (0..14) |n| {
+            const content = try gpa.alloc(u8, 300 + 100 * n);
+            changes.fill(content, 0, @intCast(1 + n), 0);
+            try history.append(gpa, content);
+            try s.change(&.{replace(0, content)});
+            try s.confirm();
+        }
+        bench.disk.cut();
+        var prng: std.Random.DefaultPrng = .init(5);
+        const random = prng.random();
+        var disk: Disk = try .init(gpa, .usual, @intCast(bench.disk.sectors()), bench.disk.contents);
+        var choices: Choices = .init(.{ .few = .{ .from = .newest, .most = 0 } });
+        for (0..bench.disk.sectors()) |sector| for (0..12) |n| {
+            try disk.copy(&bench.disk);
+            disk.choices = &choices;
+            // One bit, all bits of a word, or nothing to read.
+            var bytes = disk.contents.items[disk.contentOf(@intCast(sector))];
+            const at = random.uintLessThan(u32, 512);
+            if (n < 8) bytes[at] ^= @as(u8, 1) << random.int(u3) else @memset(bytes[at & ~@as(u32, 3) ..][0..4], 0xff);
+            try disk.contents.append(gpa, bytes);
+            disk.decide(@intCast(sector), if (n == 11) model.unreadable else @intCast(disk.contents.items.len - 1));
+            // Whatever comes out, the store has to go on running.
+            s = Store.open(&disk, bench.memory) catch continue;
+            var buffer: [store.file_blocks * 512]u8 = undefined;
+            // No file: that is how it was before the first change.
+            const size = s.size(0) catch continue orelse continue;
+            _ = s.read(0, 0, buffer[0..size]) catch continue;
+            if (!all_sums) continue;
+            for (history.items) |content| {
+                if (std.mem.eql(u8, content, buffer[0..size])) break;
+            } else return error.WrongContent;
+        };
     }
 }

@@ -19,7 +19,12 @@ pub const Step = union(enum) {
     confirm,
 };
 
-pub const List = struct { name: []const u8, steps: []const Step };
+pub const List = struct {
+    name: []const u8,
+    steps: []const Step,
+    /// The journal and the log begin again at their first sector.
+    goes_round: bool = false,
+};
 
 /// Every 8 bytes say which file, which version of it and which position they belong to. The version
 /// is the number of the change that wrote them, from 1.
@@ -112,18 +117,22 @@ fn make(comptime b: u32) []const List {
         .{ .change = &.{ replace(1, b), write(5, 2 * b - 1, b + 1) } },
         .confirm,
     };
-    var rounds: []const Step = &start;
-    // Long enough for a small journal or log to begin again at its first sector several times.
+    // Long enough for a small journal or log to begin again at its first sector several times. The
+    // file that is written first and never again has to be kept all the while, the one that is written
+    // with it not.
+    var rounds: []const Step = &[_]Step{ .{ .change = &.{ replace(6, b + 40), replace(2, 4 * b) } }, .confirm } ++ start;
     for (0..12) |round| {
         rounds = rounds ++ [_]Step{.{ .change = &.{replace(round % 3, (round * 5 % 4) * b + 90 + round)} }};
         if (round % 3 == 1) rounds = rounds ++ [_]Step{.{ .change = &.{ write(0, 8, 16), replace(5, b + round) } }};
         rounds = rounds ++ [_]Step{.confirm};
+        // The entry is in another sector than that of the one before.
+        if (round % 3 == 2) rounds = rounds ++ [_]Step{ .{ .change = &.{replace(7, 60 + round)} }, .confirm };
     }
     const all_rounds = rounds;
     return &.{
         .{ .name = "single", .steps = &single },
         .{ .name = "shared", .steps = &shared },
-        .{ .name = "rounds", .steps = all_rounds },
+        .{ .name = "rounds", .steps = all_rounds, .goes_round = true },
     };
 }
 

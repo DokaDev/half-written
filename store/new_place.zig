@@ -56,7 +56,7 @@ pub fn open(s: anytype) !void {
     var erased = false;
     for (s.parts.copies, 0..) |*copy, i| {
         const sector = sectorOfTable(s, i);
-        if (newest == 0 or number(sector) != newest or try s.contentFits(sector, newest)) continue;
+        if (try s.contentFits(sector, newest)) continue;
         // It has to go before its blocks are given out again: the same content could come to them
         // once more, and then it would fit.
         @memset(other, 0);

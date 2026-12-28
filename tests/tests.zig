@@ -4,6 +4,7 @@ test {
     _ = @import("disk_test.zig");
     _ = @import("changes");
     _ = @import("store_test.zig");
-    _ = @import("cuts_test.zig");
+    _ = @import("counts.zig");
     _ = @import("life_test.zig");
+    _ = @import("reductions_test.zig");
 }

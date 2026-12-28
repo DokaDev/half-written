@@ -49,7 +49,12 @@ pub const Change = struct {
 pub const Flush = enum { content, group, last, home, start, erased };
 
 /// For the tests: what is not done although the way asks for it.
-pub const LeftOut = struct { flush: Flush, what: enum { flush, wait } };
+pub const LeftOut = struct {
+    flush: Flush,
+    what: enum { flush, wait },
+    /// How often it was left out: nothing is shown by a flush that never came.
+    count: *u64,
+};
 
 /// Bytes of memory that `format` and `open` need for a store of this shape.
 pub fn memoryNeeded(shape: Shape) usize {
@@ -467,6 +472,7 @@ pub fn Store(comptime Disk: type) type {
 
         pub fn flush(s: *Self, which: Flush) !void {
             if (can_leave_out) if (s.left_out) |left_out| if (left_out.flush == which) {
+                left_out.count.* += 1;
                 switch (left_out.what) {
                     .wait => try s.disk.flush(),
                     .flush => try s.settle(),

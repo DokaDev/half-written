@@ -16,8 +16,12 @@ pub fn build(b: *std.Build) void {
     addStore(b, b.addModule("store", .{ .root_source_file = b.path("store/store.zig") }), false);
     _ = b.addModule("changes", .{ .root_source_file = b.path("tests/changes.zig") });
 
-    const tests = b.addTest(.{ .name = "test-store", .root_module = testModule(b, "tests/tests.zig", .debug) });
-    b.step("test", "Run the tests on this machine").dependOn(&b.addRunArtifact(tests).step);
+    // Two programs, because they run at the same time.
+    const test_step = b.step("test", "Run the tests on this machine");
+    for ([_][2][]const u8{ .{ "test-store", "tests/tests.zig" }, .{ "test-cuts", "tests/cuts_test.zig" } }) |program| {
+        const tests = b.addTest(.{ .name = program[0], .root_module = testModule(b, program[1], .debug) });
+        test_step.dependOn(&b.addRunArtifact(tests).step);
+    }
 
     // Checks stay on: a store that is about to write outside its memory has to stop.
     const cuts = b.addExecutable(.{ .name = "cuts", .root_module = testModule(b, "tests/main.zig", .safe) });
