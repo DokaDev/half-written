@@ -123,6 +123,8 @@ fn atTheEnd(disk: *Disk, round: *u32) !void {
         .{ .sector = end, .sectors = 1 },
         .{ .sector = end - 1, .sectors = 2 },
         .{ .sector = std.math.maxInt(u64), .sectors = 1 },
+        // Sector 0, if only the lower half of the number arrived.
+        .{ .sector = 1 << 32, .sectors = 1 },
     }) |case| {
         const data = source[0 .. case.sectors * sector_size];
         try mustFail(error.OutOfRange, disk.read(case.sector, target[0..data.len]));
