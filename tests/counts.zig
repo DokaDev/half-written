@@ -23,6 +23,12 @@ const Error = error{ Unreadable, Failed };
 const Disk = struct {
     bytes: []u8,
     counts: Counts = .{},
+    /// Tells the store that there is nothing to be found where it only looks for damage.
+    without_looking: bool = false,
+
+    pub fn nextStretch(d: *const Disk, _: u32, count: u32, _: u64, _: *Store, _: anytype) Store.Stretch {
+        return .{ .count = count, .matters = !d.without_looking };
+    }
 
     pub fn sectors(d: *const Disk) u64 {
         return d.bytes.len / sector_size;
@@ -125,10 +131,10 @@ fn changesOf(gpa: std.mem.Allocator, way: Way, size: u32, together: u32) !Counts
 
 /// The counts of a start: the fewest and the most reads of all that come after one change each,
 /// and the writes and flushes of the one with the most.
-fn repairOf(gpa: std.mem.Allocator, shape: store.Shape) ![2]Counts {
+fn repairOf(gpa: std.mem.Allocator, shape: store.Shape, without_looking: bool) ![2]Counts {
     var filled: Filled = try .init(gpa, shape, shape.files, 100);
     defer filled.deinit();
-    var copy: Disk = .{ .bytes = try gpa.alloc(u8, filled.disk.bytes.len) };
+    var copy: Disk = .{ .bytes = try gpa.alloc(u8, filled.disk.bytes.len), .without_looking = without_looking };
     defer gpa.free(copy.bytes);
     const memory = try gpa.alignedAlloc(u8, .@"8", filled.memory.len);
     defer gpa.free(memory);
@@ -177,12 +183,16 @@ pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer, way: Way) !void {
         shape.journal = ring;
         // The live content has to fit, so the log is that much larger.
         if (way == .append) shape.blocks = 2 * files + ring / 8;
-        const c = try repairOf(gpa, shape);
-        try out.print("{t} start with {d} files", .{ way, files });
-        if (by_journal) try out.print(", {s} of {d} sectors", .{ if (way == .append) "log" else "journal", if (way == .append) shape.blocks * 8 else ring });
-        for ([_][]const u8{ "fewest", "most" }, c) |name, n| try out.print(" | {s}: reads {d} sectors {d} writes {d} sectors {d} flushes {d}", .{ name, n.reads, n.read, n.writes, n.written, n.flushes });
-        try out.writeAll("\n");
-        try out.flush();
+        for ([_]bool{ false, true }) |without_looking| {
+            if (without_looking and !by_journal) continue;
+            const c = try repairOf(gpa, shape, without_looking);
+            try out.print("{t} start with {d} files", .{ way, files });
+            if (by_journal) try out.print(", {s} of {d} sectors", .{ if (way == .append) "log" else "journal", if (way == .append) shape.blocks * 8 else ring });
+            for ([_][]const u8{ "fewest", "most" }, c) |name, n| try out.print(" | {s}: reads {d} sectors {d} writes {d} sectors {d} flushes {d}", .{ name, n.reads, n.read, n.writes, n.written, n.flushes });
+            if (without_looking) try out.writeAll(" | if it does not look for damage");
+            try out.writeAll("\n");
+            try out.flush();
+        }
     };
     const shape = shapeFor(way, 120, 512);
     const sectors = store.sectorsNeeded(shape);

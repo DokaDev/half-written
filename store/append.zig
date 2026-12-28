@@ -10,6 +10,8 @@
 //! begins with higher ones. The start sector is written for that at each start, with the place
 //! where the log ended and the lowest number that may follow there. Otherwise a record that did not
 //! count could count later, when the one before it is written once more with the same content.
+//! A record also says which one was the last that was safe before it: if that one is not there, the
+//! log is damaged and was not cut off, see `highest` in ring.zig.
 //!
 //! When the end comes near the beginning, what is still needed of the oldest records is written
 //! once more at the end, flushed, and the start sector moved behind them; flushed too, before
@@ -39,6 +41,8 @@ const Record = extern struct {
     id: u64,
     number: u64,
     before: u64,
+    /// Number of the last record that was safe when this one was written.
+    safe: u64,
     /// Sectors of the blocks after this one.
     sectors: u32 = 0,
     count: u32 = 0,
@@ -56,7 +60,7 @@ const Record = extern struct {
     }
 };
 
-/// Of the log, beside the ring. All of it is in the start sector.
+/// Of the log, beside the ring.
 pub const Log = struct {
     /// Number of the last record.
     last: u64 = 0,
@@ -64,6 +68,8 @@ pub const Log = struct {
     before: u64 = 0,
     lowest: u64 = 0,
     end: u32 = 0,
+    /// Number of the last record that is safe.
+    safe: u64 = 0,
 };
 
 pub fn format(disk: anytype, shape: layout.Shape, sector: *align(8) Sector) !void {
@@ -122,7 +128,7 @@ fn newRecord(s: anytype) *Record {
     const bytes = s.parts.record[0..sector_size];
     @memset(bytes, 0);
     const record: *Record = @ptrCast(@alignCast(bytes.ptr));
-    record.* = .{ .id = s.shape.id, .number = s.number, .before = s.log.last };
+    record.* = .{ .id = s.shape.id, .number = s.number, .before = s.log.last, .safe = s.log.safe };
     return record;
 }
 
@@ -144,6 +150,7 @@ fn append(s: anytype, record: *Record) !void {
 
 pub fn confirm(s: anytype) !void {
     try s.flush(.last);
+    s.log.safe = s.log.last;
 }
 
 /// Moves what is needed of the oldest records to the end, until there is enough room or no room
@@ -238,11 +245,20 @@ pub fn open(s: anytype) !void {
         s.log.last = record.number;
         s.ring.used += 1 + record.sectors;
     }
+    // The next record does not count. If a later one says that it was safe, it is damaged.
+    s.lost = try ring.highest(s, s.ring.used, s.log.last, safeIn) > s.log.last;
     // Higher than every number that was ever given, also to records that do not count.
     s.log.lowest = (@max(start.lowest, s.log.last) >> 32) + 1 << 32;
     s.log.end = s.ring.head;
     s.number = s.log.lowest;
     try giveStart(s);
+    s.log.safe = s.log.last;
+}
+
+/// The last record that was safe before the one in this sector. 0: it is no record.
+fn safeIn(s: anytype, sector: *align(8) const Sector) u64 {
+    const record: *const Record = @ptrCast(sector);
+    return if (canBe(s, record)) record.safe else 0;
 }
 
 fn canBe(s: anytype, record: *const Record) bool {

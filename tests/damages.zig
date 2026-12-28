@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Everything was written and confirmed, and long after that one sector has changed or cannot be
-//! read. Each sector of the store, one at a time: one bit of each 8 bytes of it, and unreadable.
+//! read. Each sector of the store, one at a time: one bit of each 8 bytes of it, all bits, the
+//! content of a sector beside it, and unreadable.
 const std = @import("std");
 const store = @import("store");
 const changes = @import("changes");
@@ -14,11 +15,14 @@ pub const Counts = struct {
     all: u64 = 0,
     by_verdict: [cuts.verdicts]u64 = @splat(0),
     by_reason: [cuts.reasons]u64 = @splat(0),
+    /// The store has said that something is missing, although all files are right.
+    needless: u64 = 0,
 
     fn count(counts: *Counts, found: cuts.Leaf) void {
         counts.all += 1;
         counts.by_verdict[@backingInt(found.verdict)] += 1;
         counts.by_reason[@backingInt(found.reason)] += 1;
+        counts.needless += @intFromBool(found.lost and found.verdict == .right);
     }
 
     fn print(counts: *const Counts, out: *std.Io.Writer) !void {
@@ -26,11 +30,14 @@ pub const Counts = struct {
         for (std.enums.values(Verdict), counts.by_verdict) |verdict, n| if (n > 0) try out.print(" {t} {d}", .{ verdict, n });
         try out.writeAll(" |");
         for (std.enums.values(history.Reason)[1..], counts.by_reason[1..]) |reason, n| if (n > 0) try out.print(" {t} {d}", .{ reason, n });
+        if (counts.needless > 0) try out.print(" | right, but the store says that something is missing {d}", .{counts.needless});
         try out.writeAll("\n");
     }
 };
 
 const Part = enum { @"sector 0", start, ring, table, content };
+
+const whats = [_][]const u8{ "changed", "unreadable", "misplaced" };
 
 /// Null: nothing is ever written there.
 fn partOf(places: anytype, sector: u32) ?Part {
@@ -43,7 +50,7 @@ fn partOf(places: anytype, sector: u32) ?Part {
 }
 
 pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer, shape: store.Shape, lists: []const changes.List) !void {
-    var counts: std.EnumArray(Part, [2]Counts) = .initFill(@splat(.{}));
+    var counts: std.EnumArray(Part, [whats.len]Counts) = .initFill(@splat(.{}));
     for (lists) |list| {
         var cutter: cuts.Cutter = try .init(gpa, .{ .shape = shape, .steps = list.steps });
         defer cutter.deinit();
@@ -53,19 +60,26 @@ pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer, shape: store.Shape, list
         for (0..whole.sectors()) |sector| {
             const part = partOf(shape.places(), @intCast(sector)) orelse continue;
             const old = whole.contentOf(@intCast(sector));
+            // One bit in each word, then all bits.
             for (0..65) |word| {
-                const content: u32 = if (word == 64) model.unreadable else content: {
-                    var bytes = cutter.contents.items[old];
+                var bytes = cutter.contents.items[old];
+                if (word < 64) {
                     bytes[word * 8 + word % 8] ^= @as(u8, 1) << @intCast(word / 8);
-                    try cutter.contents.append(gpa, bytes);
-                    break :content @intCast(cutter.contents.items.len - 1);
-                };
-                const found = try cutter.damaged(&whole, end, @intCast(sector), content);
-                counts.getPtr(part)[@intFromBool(word == 64)].count(found);
+                } else for (&bytes) |*byte| {
+                    byte.* = ~byte.*;
+                }
+                try cutter.contents.append(gpa, bytes);
+                counts.getPtr(part)[0].count(try cutter.damaged(&whole, end, @intCast(sector), @intCast(cutter.contents.items.len - 1)));
+            }
+            counts.getPtr(part)[1].count(try cutter.damaged(&whole, end, @intCast(sector), model.unreadable));
+            // What belongs into the sector beside it, on both sides.
+            for ([_]usize{ sector -% 1, sector + 1 }) |other| {
+                if (other >= whole.sectors() or partOf(shape.places(), @intCast(other)) != part) continue;
+                counts.getPtr(part)[2].count(try cutter.damaged(&whole, end, @intCast(sector), whole.contentOf(@intCast(other))));
             }
         }
     }
-    for (std.enums.values(Part)) |part| for ([_][]const u8{ "changed", "unreadable" }, counts.get(part)) |what, found| {
+    for (std.enums.values(Part)) |part| for (whats, counts.get(part)) |what, found| {
         if (found.all == 0) continue;
         try out.print("{t} {t} {s}: ", .{ shape.way, part, what });
         try found.print(out);

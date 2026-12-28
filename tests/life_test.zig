@@ -33,6 +33,8 @@ const Life = struct {
     fn untilCut(life: *Life) !noreturn {
         var s: Store = try .open(life.disk, life.memory);
         life.opened += 1;
+        // A cut is not damage.
+        try testing.expect(!s.lost);
         try life.check(&s);
         while (true) {
             try life.change(&s);

@@ -231,6 +231,8 @@ pub fn Store(comptime Disk: type) type {
         leaving: u32 = 0,
         left: u32 = 0,
         ring: ring.Ring = .{},
+        /// Journals: the open group as far as it is in the journal.
+        group_sectors: u32 = 0,
         /// Copy on write: the root that counts.
         root: u1 = 0,
         log: append.Log = .{},
@@ -238,6 +240,11 @@ pub fn Store(comptime Disk: type) type {
         open_group: bool = false,
         /// Writes that may not have ended.
         under_way: bool = false,
+        /// `open` has found that the journal or the log is damaged: something that was confirmed is
+        /// missing, and the files are as they were before it, or without blocks that they had
+        /// then. Without this either nothing is missing or it was the last thing that was
+        /// confirmed. Said only once: the repair makes a new journal of what is left.
+        lost: bool = false,
         /// The disk has failed in the middle of a change. What is on it is only known after
         /// another `open`.
         broken: bool = false,
@@ -466,6 +473,19 @@ pub fn Store(comptime Disk: type) type {
         pub fn readIfThere(s: *Self, sector: u64, into: *Sector) !bool {
             s.get(sector, into) catch |err| return if (err == error.Unreadable) false else err;
             return true;
+        }
+
+        pub const Stretch = struct {
+            count: u32,
+            /// Off: whatever these sectors have, the answer is the same.
+            matters: bool = true,
+        };
+
+        /// How many of these sectors `highest` in ring.zig reads next: all of them. Only the model of a
+        /// disk makes it less, see tests/disk.zig.
+        pub fn nextStretch(s: *Self, first: u32, count: u32, limit: u64, numberIn: anytype) Stretch {
+            if (can_leave_out) return s.disk.nextStretch(first, count, limit, s, numberIn);
+            return .{ .count = count };
         }
 
         // Whole sectors from the start of the memory, which begins at a multiple of 8.

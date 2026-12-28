@@ -121,7 +121,13 @@ pub const Totals = struct {
     }
 };
 
-pub const Leaf = struct { verdict: Verdict, reason: Reason, one_moment: bool = true };
+pub const Leaf = struct {
+    verdict: Verdict,
+    reason: Reason,
+    one_moment: bool = true,
+    /// The store has said that something is missing. What is wrong counts as noticed then.
+    lost: bool = false,
+};
 
 const none = model.not_asked;
 
@@ -148,6 +154,7 @@ pub const Cutter = struct {
     memory: []align(8) u8,
     content: []u8,
     buffer: []u8,
+    is_damaged: bool = false,
 
     pub fn init(gpa: std.mem.Allocator, plan: Plan) !Cutter {
         var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -186,7 +193,18 @@ pub const Cutter = struct {
     }
 
     fn openStore(c: *Cutter, disk: *Disk) !Store {
-        return .openWithout(disk, c.memory, c.plan.left_out);
+        const s: Store = try .openWithout(disk, c.memory, c.plan.left_out);
+        const keeps_promises = !c.is_damaged and c.plan.left_out == null and c.plan.kind != .ignores_flushes;
+        return if (s.lost and keeps_promises) error.FalseAlarm else s;
+    }
+
+    fn judged(found: *const history_.Found, s: *const Store) Leaf {
+        return .{
+            .verdict = if (s.lost and found.verdict != .right) .noticed else found.verdict,
+            .reason = found.reason,
+            .one_moment = found.moment != null,
+            .lost = s.lost,
+        };
     }
 
     /// Makes the changes, without any cut.
@@ -328,14 +346,14 @@ pub const Cutter = struct {
         var s = while (true) {
             if (c.repair(disk)) |s| break s else |err| switch (err) {
                 error.PowerFailed => disk.cut(),
-                error.OutOfMemory, error.StillUnderWay, error.ChangedBeforeWait, error.OutOfRange => return err,
+                error.OutOfMemory, error.StillUnderWay, error.ChangedBeforeWait, error.OutOfRange, error.FalseAlarm => return err,
                 else => return .{ .verdict = .nothing_readable, .reason = .nothing_readable },
             }
         };
         const was_cut_again = disk.cuts_left < c.plan.cuts_in_repair;
         disk.cuts_left = 0;
         const found = try history_.look(&c.history, &s, mark.begun, mark.confirmed, c.buffer);
-        const leaf_: Leaf = .{ .verdict = found.verdict, .reason = found.reason, .one_moment = found.moment != null };
+        const leaf_ = judged(&found, &s);
         if (@backingInt(found.verdict) > @backingInt(Verdict.noticed)) return leaf_;
         const files = if (was_cut_again) try history_.digest(&s, c.buffer) else 0;
         const reason = switch (c.plan.then) {
@@ -383,7 +401,7 @@ pub const Cutter = struct {
         disk.cut();
         var again = c.openStore(disk) catch return .{ .verdict = .nothing_readable, .reason = .nothing_readable };
         const found = try history_.look(&c.history, &again, version, confirmed, c.buffer);
-        return .{ .verdict = found.verdict, .reason = found.reason, .one_moment = found.moment != null };
+        return judged(&found, &again);
     }
 
     fn shorter(c: *Cutter, disk: *Disk, s: *Store, states: *const [history_.files]u64) !?Reason {
@@ -442,6 +460,7 @@ pub const Cutter = struct {
         defer disk.deinit();
         try disk.copy(whole);
         disk.decide(sector, content);
+        c.is_damaged = true;
         return c.leaf(&disk, whole, c.markAt(n));
     }
 

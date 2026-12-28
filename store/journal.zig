@@ -48,7 +48,7 @@ const Header = extern struct {
     id: u64,
     number: u64,
     kind: Kind,
-    /// Runs that follow.
+    /// Runs that follow, or for the end how many sectors the group has before it.
     count: u32 = 0,
     /// Of this sector and those that belong to it.
     sum: u32 = 0,
@@ -169,6 +169,7 @@ fn append(s: anytype, bytes: []const u8) !void {
     const sectors: u32 = @intCast(bytes.len / sector_size);
     s.ring.head = ring.after(s, s.ring.head, sectors);
     s.ring.used += sectors;
+    s.group_sectors += sectors;
 }
 
 pub fn confirm(s: anytype) !void {
@@ -191,9 +192,11 @@ pub fn confirm(s: anytype) !void {
     }
     if (!hasSum(s)) try s.flush(.group);
 
-    _ = newHeader(s, &s.parts.other[1], .end);
+    const end = newHeader(s, &s.parts.other[1], .end);
+    end.count = s.group_sectors;
     try append(s, &s.parts.other[1]);
     try s.flush(.last);
+    s.group_sectors = 0;
 }
 
 fn sectorsOf(s: anytype, table: []const u8, run: Run) []const u8 {
@@ -238,6 +241,9 @@ pub fn open(s: anytype) !void {
     const start = @as(*const Start, @ptrCast(@alignCast(&s.parts.other[0]))).*;
     if (start.magic != Start.right_magic or start.tail >= s.places.ring_sectors) return error.NoStore;
 
+    s.ring.tail = start.tail;
+    s.number = start.number;
+
     // How far the groups that count go.
     var number = start.number;
     var sectors: u32 = 0;
@@ -245,10 +251,13 @@ pub fn open(s: anytype) !void {
         // What comes after it was written after a flush: only the last one can be without blocks.
         if (s.shape.way == .journal_entries_sum and
             !try blocksFit(s, start.tail, sectors, length, number) and
-            try groupAt(s, start.tail, sectors + length, number + 1) == null) break;
+            try ring.highest(s, sectors + length, number, numberIn) == number) break;
         sectors += length;
         number += 1;
     }
+    // The group with this number does not count. A later one was begun only after it was safe.
+    const highest = try ring.highest(s, sectors, number, numberIn);
+    s.lost = highest > number;
 
     var done: u32 = 0;
     while (done < sectors) {
@@ -274,9 +283,17 @@ pub fn open(s: anytype) !void {
     s.countBlocks();
     // The number is not given to another group: parts of one that does not count may be behind the
     // place where the next one begins, and must not fit to it.
-    s.number = number + 1;
+    s.number = highest + 1;
     s.ring.head = ring.after(s, start.tail, sectors);
     try begin(s);
+}
+
+/// The number of the group that this sector belongs to. 0: it is no header, or not one of the groups
+/// since the start sector was written, which are less than there are sectors.
+fn numberIn(s: anytype, sector: *align(8) const Sector) u64 {
+    const header: *const Header = @ptrCast(sector);
+    if (header.magic != Header.right_magic or header.id != s.shape.id) return 0;
+    return if (header.number -% s.number < s.places.ring_sectors) header.number else 0;
 }
 
 /// The header `offset` sectors after the tail, in the first of the sectors for it. Null: none.
@@ -297,7 +314,8 @@ fn groupAt(s: anytype, tail: u32, offset: u32, number: u64) !?u32 {
         if (header.number != number) return null;
         switch (header.kind) {
             .sectors => {},
-            .end => return if (length == 0) null else length + 1,
+            // On a damaged disk an end can be where it does not belong.
+            .end => return if (header.count == length) length + 1 else null,
             _ => return null,
         }
         if (header.count > most_runs) return null;

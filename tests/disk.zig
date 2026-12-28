@@ -201,7 +201,7 @@ pub const Disk = struct {
     fn find(d: *Disk, sector: u32) Error!u32 {
         const newest = d.versions.items[d.newest[sector]];
         if (d.strict and newest.ended == none) return error.StillUnderWay;
-        if (newest.older == none or newest.given != 0) return newest.content;
+        if (!d.isOpen(sector)) return newest.content;
         // The first look at this sector after a cut: from now on it is this one.
         d.tidy = false;
         const whole = d.length(sector);
@@ -230,6 +230,42 @@ pub const Disk = struct {
             decided[sector] = version.content;
         };
         return version.content;
+    }
+
+    /// The store looks through these sectors only for a number above `limit`. Those that have none
+    /// in any of the contents that are possible need not be decided, and are not read. Without this
+    /// nearly every disk would need a run of its own, because a repair looks at all of the journal.
+    pub fn nextStretch(d: *const Disk, first: u32, count: u32, limit: u64, s: anytype, numberIn: anytype) @TypeOf(s.*).Stretch {
+        for (first..first + count) |sector| {
+            if (d.isOpen(@intCast(sector))) break;
+        } else return .{ .count = count };
+        var without: u32 = 0;
+        while (without < count and !d.mayBeAbove(first + without, limit, s, numberIn)) without += 1;
+        return if (without > 0) .{ .count = without, .matters = false } else .{ .count = 1 };
+    }
+
+    /// Nobody has looked at it since a cut that left more than one content possible.
+    fn isOpen(d: *const Disk, sector: u32) bool {
+        const newest = d.versions.items[d.newest[sector]];
+        return newest.older != none and newest.given == 0;
+    }
+
+    fn mayBeAbove(d: *const Disk, sector: u32, limit: u64, s: anytype, numberIn: anytype) bool {
+        const whole = if (d.isOpen(sector)) d.length(sector) else 1;
+        const mixed = whole > 1 and d.extra(sector) > 0;
+        // The first half of one and the second half of another, or of the same.
+        for (0..whole) |one| for (0..whole) |other| {
+            if (one != other and !mixed) continue;
+            const from, const to = if (whole > 1)
+                .{ d.contentAt(sector, @intCast(one)), d.contentAt(sector, @intCast(other)) }
+            else
+                .{ d.contentOf(sector), d.contentOf(sector) };
+            if (from == unreadable or to == unreadable) continue;
+            var bytes: Sector align(8) = d.contents.items[from];
+            bytes[sector_size / 2 ..].* = d.contents.items[to][sector_size / 2 ..].*;
+            if (numberIn(s, &bytes) > limit) return true;
+        };
+        return false;
     }
 
     /// Contents a sector may have beside the whole versions of it.

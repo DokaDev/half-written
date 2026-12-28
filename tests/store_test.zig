@@ -43,7 +43,9 @@ const Bench = struct {
     fn openAgain(bench: *Bench) !Store {
         try bench.disk.wait();
         @memset(bench.memory, 0xaa);
-        return bench.open();
+        const s = try bench.open();
+        try testing.expect(!s.lost);
+        return s;
     }
 };
 
@@ -492,25 +494,46 @@ test "a sector that has changed" {
         const random = prng.random();
         var disk: Disk = try .init(gpa, .usual, @intCast(bench.disk.sectors()), bench.disk.contents);
         var choices: Choices = .init(.{ .few = .{ .from = .newest, .most = 0 } });
-        for (0..bench.disk.sectors()) |sector| for (0..12) |n| {
+        var found_lost: u32 = 0;
+        for (0..bench.disk.sectors()) |sector| for (0..15) |n| {
             try disk.copy(&bench.disk);
             disk.choices = &choices;
-            // One bit, all bits of a word, or nothing to read.
-            var bytes = disk.contents.items[disk.contentOf(@intCast(sector))];
+            // One bit, all bits of a word, nothing to read, or the content of one of the next
+            // sectors: so the end of a group comes to where its header was.
+            const beside = (sector + if (n > 10) n - 10 else 0) % bench.disk.sectors();
+            var bytes = disk.contents.items[disk.contentOf(@intCast(beside))];
             const at = random.uintLessThan(u32, 512);
-            if (n < 8) bytes[at] ^= @as(u8, 1) << random.int(u3) else @memset(bytes[at & ~@as(u32, 3) ..][0..4], 0xff);
+            if (n < 8) bytes[at] ^= @as(u8, 1) << random.int(u3) else if (n < 10) @memset(bytes[at & ~@as(u32, 3) ..][0..4], 0xff);
             try disk.contents.append(gpa, bytes);
-            disk.decide(@intCast(sector), if (n == 11) model.unreadable else @intCast(disk.contents.items.len - 1));
+            disk.decide(@intCast(sector), if (n == 10) model.unreadable else @intCast(disk.contents.items.len - 1));
             // Whatever comes out, the store has to go on running.
             s = Store.open(&disk, bench.memory) catch continue;
             var buffer: [store.file_blocks * 512]u8 = undefined;
             // No file: that is how it was before the first change.
-            const size = s.size(0) catch continue orelse continue;
-            _ = s.read(0, 0, buffer[0..size]) catch continue;
+            const size = s.size(0) catch continue orelse 0;
+            if (size > 0) _ = s.read(0, 0, buffer[0..size]) catch continue;
             if (!all_sums) continue;
-            for (history.items) |content| {
-                if (std.mem.eql(u8, content, buffer[0..size])) break;
-            } else return error.WrongContent;
+            const missing = for (0..history.items.len) |older| {
+                const content = history.items[history.items.len - 1 - older];
+                if (std.mem.eql(u8, content, buffer[0..size])) break older;
+            } else if (size == 0) history.items.len else return error.WrongContent;
+            if (s.places.ring_sectors == 0) continue;
+            // The start sector has no checksum: with a wrong number in it no group is found.
+            if (sector == s.places.start) continue;
+            // Only of the last confirmation nothing on the disk can say that it is missing.
+            errdefer std.debug.print("sector {d}: {d} missing\n", .{ sector, missing });
+            if (missing > 1) try testing.expect(s.lost);
+            if (!s.lost) continue;
+            found_lost += 1;
+            // What is left behind the missing part must not come back after the next change.
+            const kept = if (missing == history.items.len) null else history.items[history.items.len - 1 - missing];
+            try s.change(&.{replace(1, "new")});
+            try s.confirm();
+            s = try Store.open(&disk, bench.memory);
+            try testing.expect(!s.lost);
+            try expectFile(&s, 0, kept);
+            try expectFile(&s, 1, "new");
         };
+        try testing.expect(found_lost > 0 or !all_sums or s.places.ring_sectors == 0);
     }
 }
