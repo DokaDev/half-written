@@ -3,8 +3,6 @@
 Research notes: what is left on a disk if the power fails while a file is being written, x86_64.
 The same changes of the same files, written in several ways, and the power cut at every place.
 
-Not finished: the times in the machine are still to be measured.
-
 ## Questions
 
 - What does a disk promise about a write that was cut off, about the order of writes, and from when on is a write there to stay?
@@ -51,6 +49,53 @@ In the kernel, on the NVMe disk of QEMU:
 - The store sends the disk the same writes, waits and flushes as on the model, compared one by one with the record of QEMU.
 - From that record disks were made as a cut would have left them, and the kernel started on them: all 14 ways, 49317 disks with KVM and 6210 with TCG. It finds, does and leaves the same as an ordinary program on all of them. The nine ways that are always right in the model are right here on every disk.
 - QEMU ended with SIGKILL in the middle of the changes, six ways, files looked at 766 times after it: over the old content 33 of 131 are not right, with new blocks 2 of 135, both times one of two files that belong together. The two journals, copy on write and only append: right all 500 times. This does not show whether the flushes are needed, because the host keeps what QEMU has written. Both in [machine.md](docs/machine.md).
-- 35 mistakes put into the driver, one at a time: 28 are noticed, 7 are not, most of them because the disk of QEMU shows no difference. [mistakes.md](docs/mistakes.md).
+- Single mistakes put into a copy of the code, one at a time ([mistakes.md](docs/mistakes.md)). In the driver 35: 28 are noticed, 7 are not, most of them because the disk of QEMU shows no difference. In the store and the program that cuts 171: 157 are noticed, 13 are not and have a reason, 1 goes round for ever.
+
+## Measurements
+
+KVM on an AMD CPU, in a virtual machine that runs in another one. Reads, writes and flushes go to the disk of the host. Medians of three runs, in ms, lowest to highest: all numbers and how they were taken are in [times.md](docs/times.md).
+
+| Way | one file of 100 bytes | 8 of them, one confirmation | one file of 57344 bytes | start |
+|---|---|---|---|---|
+| only append | 8.3 to 8.4 | 8.5 | 8.6 | 32 to 86, grows with the log |
+| journal for everything, checksum | 8.4 | 8.5 | 8.6 | 22 to 30 |
+| journal for the entries, checksum | 8.3 to 8.4 | 8.5 | 8.6 to 16.7 | 14 to 16 |
+| journal for everything | 16.7 | 16.8 to 16.9 | 16.9 | 22 to 30 |
+| journal for the entries | 16.7 | 16.7 | 16.7 to 24.1 | 15 to 16 |
+| copy on write, checksum | 16.7 to 25.0 | 16.8 to 25.0 | 16.7 to 16.9 | 3.4 to 3.5 |
+| copy on write | 16.7 to 25.0 | 16.7 to 25.0 | 16.7 to 17.3 | 3.1 to 3.3 |
+| new place, checksum: not safe for two files | 8.4 to 16.7 | 8.5 to 16.8 | 8.6 to 9.4 | 5.1 to 5.5 |
+| new place: not safe for two files | 16.7 | 16.7 | 13.9 to 16.6 | 0.5 to 0.6 |
+| in place: not safe | 9.0 to 16.7 | 14.4 to 16.8 | 8.6 to 10.3 | 0.5 to 0.6 |
+
+- A write takes 0.3, a flush after it 8.3 and more. So the flushes make the time, and the size of a file hardly matters up to 57344 bytes.
+- One flush takes 8.3 if everything before it went to one place, and up to twice as much if it went to two places apart from each other. That can change from run to run. The ways that write one confirmation in one piece do not have this.
+- To write in place is not faster here than a journal with a checksum.
+- What is saved at a change is paid at the start: a journal has to be brought home and a log to be read.
+
+## Open
+
+- A real disk whose power is cut. All that is said about real disks here is from reading.
+- Whether the flushes are enough and needed on such a disk. The kernel shows only that it sends the ones that were tried in the model.
+- What the disk below the host is, and why one flush for two places takes sometimes 8.3 and sometimes 16.7. The times of an SSD may put the ways in another order.
+- Damage to the last confirmation looks like a cut. A second place that says how far it went was not tried, nor a second start sector.
+- At many places there were too many possible disks to try all of them. The tables say where it is a sample.
+- One loop in the store has no limit of its own. No disk was found that makes it go round for ever, also not among 200000 with nonsense for each way.
+- The waits at the start of the driver and the order of its accesses rest on the specification only.
+- The driver asks the disk whether a command has ended. With an interrupt the CPU could do something else in these 8 ms.
+
+## To repeat
+
+Needs podman, make, python3 and the submodule: `git submodule update --init`. The first start of the container needs the network, the runs in QEMU need `/dev/kvm` or `tcg` in place of `kvm`.
+
+| Command | What |
+|---|---|
+| `make check` | the tests, and builds the kernel |
+| `make cuts WHAT=changes` | the cuts in the model. Also `repair`, `again`, `shorter`, `sequences`, `left-out`, `damages`, `nonsense`, `counts` |
+| `make boot` | the kernel with the tries of its driver; `tools/boot.sh` lists the other runs at its head |
+| `tools/ways.sh kvm` | all ways in the kernel, on disks made from the record |
+| `tools/kill.py` | QEMU ended in the middle; the first lines of the file say how |
+| `tools/times.sh kvm` | the times, 10 to 11 minutes with nothing else running |
+| `make store-mistakes`, `make driver-mistakes` | the mistakes |
 
 GPL-2.0-or-later.
