@@ -218,7 +218,7 @@ fn giveStart(s: anytype) !void {
 }
 
 pub fn open(s: anytype) !void {
-    try s.disk.read(s.places.start, &s.parts.other[0]);
+    try s.get(s.places.start, &s.parts.other[0]);
     const start = @as(*const Start, @ptrCast(@alignCast(&s.parts.other[0]))).*;
     const in_all = s.places.ring_sectors;
     if (start.magic != Start.right_magic or start.tail >= in_all or start.end >= in_all) return error.NoStore;

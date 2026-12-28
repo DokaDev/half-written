@@ -104,8 +104,10 @@ pub const Disk = struct {
     decided: ?[]u32 = null,
     /// Off for a store that leaves out a wait on purpose.
     strict: bool = true,
-    /// After so many more operations one fails, without having done anything.
+    /// After so many more operations one fails, without having done anything. If it is a write, the
+    /// next wait says so.
     fails_in: ?u32 = null,
+    write_failed: bool = false,
     was_cut: bool = false,
     /// After the first cut: how many of the possible disks this one still stands for.
     stands_for: Number = 1,
@@ -140,6 +142,7 @@ pub const Disk = struct {
         d.time = other.time;
         d.was_cut = other.was_cut;
         d.stands_for = other.stands_for;
+        d.write_failed = other.write_failed;
         d.versions.clearRetainingCapacity();
         d.given.clearRetainingCapacity();
         d.tidy = true;
@@ -182,7 +185,7 @@ pub const Disk = struct {
         return @intCast(sector);
     }
 
-    pub fn read(d: *Disk, sector: u64, into: []u8) Error!void {
+    pub fn read(d: *Disk, sector: u64, into: []align(4) u8) Error!void {
         const first = try d.range(sector, into.len);
         try d.fail();
         d.counts.reads += 1;
@@ -212,11 +215,12 @@ pub const Disk = struct {
         if (chosen < whole) {
             d.newest[sector] = d.at(sector, chosen);
         } else {
-            const old = d.versions.items[d.at(sector, 0)].content;
-            const content = switch (chosen - whole) {
-                0 => unreadable,
-                1 => try d.mix(old, newest.content),
-                else => try d.mix(newest.content, old),
+            const content = if (chosen == whole) unreadable else mixed: {
+                // The first half from one version, the second from another one.
+                const pair = chosen - whole - 1;
+                const one = pair / (whole - 1);
+                const other = pair % (whole - 1);
+                break :mixed try d.mix(d.contentAt(sector, one), d.contentAt(sector, other + @intFromBool(other >= one)));
             };
             d.versions.items[d.newest[sector]].content = content;
         }
@@ -233,7 +237,8 @@ pub const Disk = struct {
         const newest = d.versions.items[d.newest[sector]];
         if (newest.older == none) return 0;
         var v = d.newest[sector];
-        while (v != none) : (v = d.versions.items[v].older) if (d.versions.items[v].may_tear) return 3;
+        const whole = d.length(sector);
+        while (v != none) : (v = d.versions.items[v].older) if (d.versions.items[v].may_tear) return 1 + whole * (whole - 1);
         return 0;
     }
 
@@ -267,9 +272,16 @@ pub const Disk = struct {
         return v;
     }
 
-    pub fn write(d: *Disk, sector: u64, from: []const u8) Error!void {
+    fn contentAt(d: *const Disk, sector: u32, number: u32) u32 {
+        return d.versions.items[d.at(sector, number)].content;
+    }
+
+    pub fn write(d: *Disk, sector: u64, from: []align(4) const u8) Error!void {
         const first = try d.range(sector, from.len);
-        try d.fail();
+        d.fail() catch {
+            d.write_failed = true;
+            return;
+        };
         if (d.cut_everywhere) try d.maybeFail();
         const content: u32 = @intCast(d.contents.items.len);
         for (0..from.len / sector_size) |i|
@@ -288,6 +300,9 @@ pub const Disk = struct {
         }
         d.given.clearRetainingCapacity();
         try d.repeat(.wait);
+        if (!d.write_failed) return;
+        d.write_failed = false;
+        return error.Failed;
     }
 
     pub fn flush(d: *Disk) Error!void {
@@ -401,6 +416,7 @@ pub const Disk = struct {
         d.first_under_way = @intCast(all.len);
         d.first_unsafe = @intCast(all.len);
         d.given.clearRetainingCapacity();
+        d.write_failed = false;
     }
 
     /// Two versions with the same bytes are the same disk.

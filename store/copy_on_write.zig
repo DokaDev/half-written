@@ -56,6 +56,10 @@ pub fn format(disk: anytype, shape: layout.Shape, sector: *align(8) Sector) !voi
     try disk.write(shape.places().start, sector);
 }
 
+fn rootPlace(s: anytype, which: usize) u64 {
+    return s.places.start + which * layout.root_distance;
+}
+
 /// The root that counts is kept in the first of these.
 fn rootOf(s: anytype, which: usize) *Root {
     return @ptrCast(@alignCast(&s.parts.other[which]));
@@ -79,7 +83,7 @@ pub fn confirm(s: anytype) !void {
     root.number = s.number;
     if (sums) root.sum = root.sumOf();
     s.root ^= 1;
-    try s.give(s.places.start + s.root, &s.parts.other[0]);
+    try s.give(rootPlace(s, s.root), &s.parts.other[0]);
     try s.flush(.last);
 }
 
@@ -95,7 +99,7 @@ fn nextPlace(s: anytype, i: usize, now: u32) u32 {
 pub fn open(s: anytype) !void {
     var there: [2]bool = undefined;
     for (&there, 0..) |*is, which| {
-        is.* = try s.readIfThere(s.places.start + which, &s.parts.other[which]) and canBe(s, rootOf(s, which));
+        is.* = try s.readIfThere(rootPlace(s, which), &s.parts.other[which]) and canBe(s, rootOf(s, which));
     }
     const later: u1 = @intFromBool(there[1] and (!there[0] or rootOf(s, 1).number > rootOf(s, 0).number));
     if (!there[later]) return error.NoStore;
@@ -107,7 +111,7 @@ pub fn open(s: anytype) !void {
         // It has to go before anything new is written: what it leads to could come to be there
         // once more, and then it would count again.
         @memset(&s.parts.other[later], 0);
-        try s.give(s.places.start + later, &s.parts.other[later]);
+        try s.give(rootPlace(s, later), &s.parts.other[later]);
         try s.flush(.erased);
     }
     if (s.root == 1) std.mem.swap(Sector, &s.parts.other[0], &s.parts.other[1]);
@@ -144,7 +148,7 @@ fn readTable(s: anytype, root: *const Root) !bool {
     for (root.table[0..s.parts.changed.len], 0..) |block, i| {
         const sector: *align(8) Sector = @ptrCast(s.parts.table[i * layout.entries_in_sector ..][0..layout.entries_in_sector]);
         if (!sums) {
-            try s.disk.read(s.places.table + block.place, sector);
+            try s.get(s.places.table + block.place, sector);
             continue;
         }
         if (!try s.readIfThere(s.places.table + block.place, sector) or Sum.hash(sector) != block.sum) return false;

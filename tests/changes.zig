@@ -2,6 +2,7 @@
 //! The changes of docs/plan.md, the same for the model and for the machine. Needs nothing from an
 //! operating system.
 const std = @import("std");
+const store = @import("store");
 
 /// Files the lists below use. One more is for whoever wants to change something afterwards; the list
 /// "rounds" writes it too.
@@ -38,6 +39,23 @@ pub fn fill(into: []u8, file: u32, version: u32, at: u32) void {
 
 fn wordAt(file: u32, version: u32, position: u32) u64 {
     return @as(u64, file + 1) << 56 | @as(u64, version) << 32 | position;
+}
+
+/// Makes this change, with the content of this version put together in `buffer`.
+pub fn makeChange(s: anytype, ops: []const Op, version: u32, buffer: []u8) !void {
+    var list: [store.files_at_once]store.Change = undefined;
+    var used: usize = 0;
+    for (ops, list[0..ops.len]) |op, *change| {
+        const content = buffer[used..][0..op.length];
+        used += op.length;
+        fill(content, op.file, version, op.at);
+        change.* = .{ .file = op.file, .what = switch (op.what) {
+            .replace => .{ .replace = content },
+            .write => .{ .write = .{ .at = op.at, .content = content } },
+            .remove => .remove,
+        } };
+    }
+    try s.change(list[0..ops.len]);
 }
 
 pub const Origin = struct { file: u32, version: u32, position: u32 };

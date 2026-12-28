@@ -3,12 +3,17 @@
 //!
 //! `Disk` is a type with these functions, all lengths in whole sectors:
 //!     sectors(d) u64
-//!     read(d, sector: u64, into: []u8) !void            returns when the data is there
-//!     write(d, sector: u64, from: []const u8) !void     `from` does not change before the next wait
-//!     wait(d) !void                                     every write given so far has ended
-//!     flush(d) !void                                    makes safe what had ended when it was sent
+//!     read(d, sector: u64, into: []align(4) u8) !void
+//!                       returns when the data is there
+//!     write(d, sector: u64, from: []align(4) const u8) !void
+//!                       `from` does not change before the next wait
+//!     wait(d) !void     every write given so far has ended, or one of them has failed
+//!     flush(d) !void    makes safe what had ended when it was sent
 //! `from` and `into` are always parts of the memory that `format` or `open` got, and begin at a
 //! multiple of 512 bytes in it.
+//!
+//! After an error of the disk in a change or a confirmation the store takes no more changes: nobody
+//! knows what is on the disk before it is opened again.
 //!
 //! A change is all or nothing for its files as far as the way allows it, and is there for `read`
 //! at once. It is there after a cut only when `confirm` has returned.
@@ -162,13 +167,13 @@ pub fn format(disk: anytype, shape: Shape, memory: []align(8) u8) !void {
     const table_end = if (shape.way == .append) sector else places.content;
     while (sector < table_end) {
         const count = @min(table_end - sector, parts.work.len / sector_size);
-        try disk.write(sector, parts.work[0 .. count * sector_size]);
+        try disk.write(sector, @alignCast(parts.work[0 .. count * sector_size]));
         try disk.wait();
         sector += count;
     }
     switch (shape.way) {
         .in_place, .in_place_sum, .new_place, .new_place_sum => {},
-        .journal, .journal_sum, .journal_entries, .journal_entries_sum => try journal.format(disk, shape, first),
+        .journal, .journal_sum, .journal_entries, .journal_entries_sum, .journal_entries_over => try journal.format(disk, shape, first),
         .copy_on_write, .copy_on_write_sum, .both_roots, .both_roots_sum => try copy_on_write.format(disk, shape, first),
         .append => try append.format(disk, shape, first),
     }
@@ -226,8 +231,6 @@ pub fn Store(comptime Disk: type) type {
         leaving: u32 = 0,
         left: u32 = 0,
         ring: ring.Ring = .{},
-        /// Journals: the open group as far as it is in the journal.
-        group_sectors: u32 = 0,
         /// Copy on write: the root that counts.
         root: u1 = 0,
         log: append.Log = .{},
@@ -263,7 +266,7 @@ pub fn Store(comptime Disk: type) type {
             try switch (shape.way) {
                 .in_place, .in_place_sum => in_place.open(&s),
                 .new_place, .new_place_sum => new_place.open(&s),
-                .journal, .journal_sum, .journal_entries, .journal_entries_sum => journal.open(&s),
+                .journal, .journal_sum, .journal_entries, .journal_entries_sum, .journal_entries_over => journal.open(&s),
                 .copy_on_write, .copy_on_write_sum, .both_roots, .both_roots_sum => copy_on_write.open(&s),
                 .append => append.open(&s),
             };
@@ -309,7 +312,7 @@ pub fn Store(comptime Disk: type) type {
             try switch (s.shape.way) {
                 .in_place, .in_place_sum => in_place.makeRoom(s, pieces),
                 .new_place, .new_place_sum => new_place.makeRoom(s, pieces),
-                .journal, .journal_sum, .journal_entries, .journal_entries_sum => journal.makeRoom(s, pieces),
+                .journal, .journal_sum, .journal_entries, .journal_entries_sum, .journal_entries_over => journal.makeRoom(s, pieces),
                 .copy_on_write, .copy_on_write_sum, .both_roots, .both_roots_sum => copy_on_write.makeRoom(s, pieces),
                 .append => append.makeRoom(s, pieces),
             };
@@ -329,7 +332,7 @@ pub fn Store(comptime Disk: type) type {
             try switch (s.shape.way) {
                 .in_place, .in_place_sum => in_place.change(s, pieces),
                 .new_place, .new_place_sum => new_place.change(s, pieces),
-                .journal, .journal_sum, .journal_entries, .journal_entries_sum => journal.change(s, pieces),
+                .journal, .journal_sum, .journal_entries, .journal_entries_sum, .journal_entries_over => journal.change(s, pieces),
                 .copy_on_write, .copy_on_write_sum, .both_roots, .both_roots_sum => copy_on_write.change(s, pieces),
                 .append => append.change(s, pieces),
             };
@@ -354,7 +357,7 @@ pub fn Store(comptime Disk: type) type {
             try switch (s.shape.way) {
                 .in_place, .in_place_sum => in_place.confirm(s),
                 .new_place, .new_place_sum => new_place.confirm(s),
-                .journal, .journal_sum, .journal_entries, .journal_entries_sum => journal.confirm(s),
+                .journal, .journal_sum, .journal_entries, .journal_entries_sum, .journal_entries_over => journal.confirm(s),
                 .copy_on_write, .copy_on_write_sum, .both_roots, .both_roots_sum => copy_on_write.confirm(s),
                 .append => append.confirm(s),
             };
@@ -435,7 +438,7 @@ pub fn Store(comptime Disk: type) type {
             else if (s.parts.moved.len > 0 and s.parts.moved[block.place] != 0)
                 try ring.read(s, s.parts.moved[block.place] - 1, into)
             else
-                try s.disk.read(s.places.content + @as(u64, block.place) * s.shape.block_sectors, into);
+                try s.get(s.places.content + @as(u64, block.place) * s.shape.block_sectors, into);
             if (s.shape.way.hasSums() and Sum.hash(into) != block.sum) return error.Damaged;
         }
 
@@ -461,13 +464,18 @@ pub fn Store(comptime Disk: type) type {
         /// False: the disk says that it cannot read the sector. That is what is left of a write that
         /// was cut off, where such a write is possible.
         pub fn readIfThere(s: *Self, sector: u64, into: *Sector) !bool {
-            s.disk.read(sector, into) catch |err| return if (err == error.Unreadable) false else err;
+            s.get(sector, into) catch |err| return if (err == error.Unreadable) false else err;
             return true;
         }
 
+        // Whole sectors from the start of the memory, which begins at a multiple of 8.
         pub fn give(s: *Self, sector: u64, from: []const u8) !void {
             s.under_way = true;
-            try s.disk.write(sector, from);
+            try s.disk.write(sector, @alignCast(from));
+        }
+
+        pub fn get(s: *Self, sector: u64, into: []u8) !void {
+            try s.disk.read(sector, @alignCast(into));
         }
 
         /// Before anything is read, or memory used again that was given to the disk.
@@ -540,7 +548,7 @@ pub fn Store(comptime Disk: type) type {
         }
 
         pub fn readTable(s: *Self) !void {
-            try s.disk.read(s.places.table, std.mem.sliceAsBytes(s.parts.table));
+            try s.get(s.places.table, std.mem.sliceAsBytes(s.parts.table));
         }
 
         /// After the table is complete: which blocks are free, and the highest number.

@@ -27,8 +27,8 @@ pub fn give(s: anytype, position: u32, bytes: []const u8) !void {
 
 pub fn read(s: anytype, position: u32, into: []u8) !void {
     const first = @min(into.len, @as(usize, s.places.ring_sectors - position) * sector_size);
-    try s.disk.read(s.places.ring + position, into[0..first]);
-    if (first < into.len) try s.disk.read(s.places.ring, into[first..]);
+    try s.get(s.places.ring + position, into[0..first]);
+    if (first < into.len) try s.get(s.places.ring, into[first..]);
 }
 
 /// False: the disk says that it cannot read it.

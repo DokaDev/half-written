@@ -28,13 +28,13 @@ const Disk = struct {
         return d.bytes.len / sector_size;
     }
 
-    pub fn read(d: *Disk, sector: u64, into: []u8) Error!void {
+    pub fn read(d: *Disk, sector: u64, into: []align(4) u8) Error!void {
         @memcpy(into, d.bytes[sector * sector_size ..][0..into.len]);
         d.counts.reads += 1;
         d.counts.read += into.len / sector_size;
     }
 
-    pub fn write(d: *Disk, sector: u64, from: []const u8) Error!void {
+    pub fn write(d: *Disk, sector: u64, from: []align(4) const u8) Error!void {
         @memcpy(d.bytes[sector * sector_size ..][0..from.len], from);
         d.counts.writes += 1;
         d.counts.written += from.len / sector_size;
@@ -201,8 +201,7 @@ test "flushes and writes of one change" {
         errdefer std.debug.print("{t} {any}\n", .{ way, c });
         try testing.expectEqual(@as(u64, switch (way) {
             .in_place, .in_place_sum, .new_place_sum, .journal_sum, .journal_entries_sum, .copy_on_write_sum, .both_roots_sum, .append => 1,
-            .new_place, .journal, .copy_on_write, .both_roots => 2,
-            .journal_entries => 3,
+            .new_place, .journal, .journal_entries, .journal_entries_over, .copy_on_write, .both_roots => 2,
         }), c.flushes);
         // The content is one block, and the rest are single sectors.
         try testing.expect(c.written >= 8 + 1 and c.written <= 8 + 8 + 4);

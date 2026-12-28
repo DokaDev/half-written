@@ -13,8 +13,9 @@ comptime {
 
 pub fn build(b: *std.Build) void {
     // For the kernel. Neither module needs an operating system.
-    addStore(b, b.addModule("store", .{ .root_source_file = b.path("store/store.zig") }), false);
-    _ = b.addModule("changes", .{ .root_source_file = b.path("tests/changes.zig") });
+    const store = b.addModule("store", .{ .root_source_file = b.path("store/store.zig") });
+    addStore(b, store, false);
+    _ = b.addModule("changes", .{ .root_source_file = b.path("tests/changes.zig"), .imports = &.{.{ .name = "store", .module = store }} });
 
     // Two programs, because they run at the same time.
     const test_step = b.step("test", "Run the tests on this machine");
@@ -40,7 +41,10 @@ fn testModule(b: *std.Build, root: []const u8, optimize: std.lang.Optimize) *std
         .optimize = optimize,
         .imports = &.{
             .{ .name = "store", .module = store },
-            .{ .name = "changes", .module = b.createModule(.{ .root_source_file = b.path("tests/changes.zig") }) },
+            .{ .name = "changes", .module = b.createModule(.{
+                .root_source_file = b.path("tests/changes.zig"),
+                .imports = &.{.{ .name = "store", .module = store }},
+            }) },
         },
     });
 }

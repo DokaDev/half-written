@@ -11,7 +11,7 @@ const gpa = testing.allocator;
 /// "[ab]" for one that is a in the first half and b in the second.
 fn look(disk: *Disk, into: *std.ArrayList(u8)) !void {
     for (0..disk.sectors()) |sector| {
-        var content: model.Sector = undefined;
+        var content: model.Sector align(4) = undefined;
         disk.read(sector, &content) catch |err| switch (err) {
             error.Unreadable => {
                 try into.append(gpa, '!');
@@ -41,11 +41,11 @@ fn play(disk: *Disk, operations: []const u8) !void {
         } else if (std.mem.eql(u8, word, "cut")) {
             disk.cut();
         } else if (word[0] == '?') {
-            var content: model.Sector = undefined;
+            var content: model.Sector align(4) = undefined;
             disk.read(word[1] - '0', &content) catch |err| if (err != error.Unreadable) return err;
         } else {
             // The content stays what it is until the disk is gone.
-            const content = try disk.gpa.alloc(u8, (word.len - 2) * model.sector_size);
+            const content = try disk.gpa.alignedAlloc(u8, .@"4", (word.len - 2) * model.sector_size);
             for (word[2..], 0..) |filling, i|
                 @memset(content[i * model.sector_size ..][0..model.sector_size], filling);
             try disk.write(word[0] - '0', content);
@@ -140,6 +140,8 @@ test "no whole sectors: old, new, half of each, or nothing to read" {
     try expectAfterCut(.no_whole_sectors, 1, "0=a", &.{ "!", ".", "[.a]", "[a.]", "a" });
     try expectAfterCut(.no_whole_sectors, 1, "0=a wait flush", &.{"a"});
     try expectAfterCut(.no_whole_sectors, 2, "0=a wait flush 1=b", &.{ "a!", "a.", "a[.b]", "a[b.]", "ab" });
+    // Halves of any two that can be there.
+    try expectAfterCut(.no_whole_sectors, 1, "0=a wait 0=b", &.{ "!", ".", "[.a]", "[.b]", "[a.]", "[ab]", "[b.]", "[ba]", "a", "b" });
 }
 
 test "no whole writes: the same, but only where several sectors were one write" {
@@ -246,12 +248,27 @@ test "operations are counted and written down" {
     try testing.expectEqualStrings("dabc", text.items);
 }
 
+test "an error of a write comes with the next wait" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var contents: model.Contents = .empty;
+    var disk: Disk = try .init(arena.allocator(), .usual, 1, &contents);
+    disk.fails_in = 0;
+    try play(&disk, "0=a");
+    try testing.expectError(error.Failed, disk.wait());
+    try play(&disk, "wait flush");
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    try look(&disk, &text);
+    try testing.expectEqualStrings(".", text.items);
+}
+
 test "rules of the interface that a store must not break" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     var contents: model.Contents = .empty;
     var disk: Disk = try .init(arena.allocator(), .usual, 4, &contents);
-    var buffer: [2 * model.sector_size]u8 = @splat('a');
+    var buffer: [2 * model.sector_size]u8 align(4) = @splat('a');
 
     try testing.expectError(error.OutOfRange, disk.write(3, &buffer));
     try testing.expectError(error.OutOfRange, disk.read(4, buffer[0..model.sector_size]));

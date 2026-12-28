@@ -129,7 +129,7 @@ const Life = struct {
 
 test "many cuts, one after the other" {
     for (std.enums.values(store.Way)) |way| {
-        if (way == .in_place or way == .in_place_sum) continue;
+        if (way == .in_place or way == .in_place_sum or way == .journal_entries_over) continue;
         for (0..6) |seed| {
             errdefer std.debug.print("{t}, seed {d}\n", .{ way, seed });
             // The least that lets a few files live: everything has to be used again all the time.

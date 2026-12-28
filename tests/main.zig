@@ -71,6 +71,11 @@ pub fn main(init: std.process.Init) !void {
                 }));
             },
             .sequences => for ([_]model.Kind{ .usual, .no_whole_writes }) |kind| for (2..4) |length| {
+                if (way == .journal_sum and kind == .no_whole_writes and length == 3) {
+                    // All others together take less time.
+                    try out.print("{t} {t}, sequences of {d} changes: not tried, too many disks\n", .{ way, kind, length });
+                    continue;
+                }
                 const result = try sequences.run(init.gpa, .{
                     .shape = sequences.shape(way),
                     .steps = &.{},

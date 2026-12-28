@@ -32,11 +32,14 @@ pub const Counts = struct {
 
 const Part = enum { @"sector 0", start, ring, table, content };
 
-fn partOf(places: anytype, sector: u32) Part {
+/// Null: nothing is ever written there.
+fn partOf(places: anytype, sector: u32) ?Part {
     if (sector == 0) return .@"sector 0";
     if (places.ring_sectors > 0 and sector >= places.ring and sector < places.ring + places.ring_sectors) return .ring;
-    if (places.start > 0 and sector >= places.start and sector < @max(places.start + 1, places.table)) return .start;
-    return if (sector >= places.content) .content else .table;
+    if (sector >= places.content) return .content;
+    if (places.table > 0 and sector >= places.table) return .table;
+    // The start sector, or two roots.
+    return if (sector % @max(places.start, 1) == 0) .start else null;
 }
 
 pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer, shape: store.Shape, lists: []const changes.List) !void {
@@ -48,6 +51,7 @@ pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer, shape: store.Shape, list
         var whole = try cutter.everything(end);
         defer whole.deinit();
         for (0..whole.sectors()) |sector| {
+            const part = partOf(shape.places(), @intCast(sector)) orelse continue;
             const old = whole.contentOf(@intCast(sector));
             for (0..65) |word| {
                 const content: u32 = if (word == 64) model.unreadable else content: {
@@ -57,7 +61,7 @@ pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer, shape: store.Shape, list
                     break :content @intCast(cutter.contents.items.len - 1);
                 };
                 const found = try cutter.damaged(&whole, end, @intCast(sector), content);
-                counts.getPtr(partOf(shape.places(), @intCast(sector)))[@intFromBool(word == 64)].count(found);
+                counts.getPtr(part)[@intFromBool(word == 64)].count(found);
             }
         }
     }
@@ -82,9 +86,10 @@ pub fn startLost(gpa: std.mem.Allocator, shape: store.Shape, lists: []const chan
         for (0..cutter.operations.items.len + 1) |n| {
             var whole = try cutter.everything(n);
             defer whole.deinit();
-            var sector = shape.places().start;
-            while (partOf(shape.places(), sector) == .start) : (sector += 1)
-                counts.count(try cutter.damaged(&whole, n, sector, model.unreadable));
+            for (0..whole.sectors()) |sector| {
+                if (partOf(shape.places(), @intCast(sector)) != .start) continue;
+                counts.count(try cutter.damaged(&whole, n, @intCast(sector), model.unreadable));
+            }
         }
     }
     return counts;

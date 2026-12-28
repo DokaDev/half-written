@@ -259,7 +259,7 @@ test "a file that needs all blocks" {
         changes.fill(&content, 0, 2, 0);
         const again = s.change(&.{replace(0, content[0 .. 5 * 512])});
         switch (way) {
-            .in_place, .in_place_sum, .journal, .journal_sum => try again,
+            .in_place, .in_place_sum, .journal, .journal_sum, .journal_entries_over => try again,
             else => {
                 try testing.expectError(error.Full, again);
                 changes.fill(&content, 0, 1, 0);

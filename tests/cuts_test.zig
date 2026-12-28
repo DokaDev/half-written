@@ -10,6 +10,16 @@ const model = @import("disk.zig");
 const sequences = @import("sequences.zig");
 const testing = std.testing;
 
+fn of(totals: *const cuts.Totals, reason: history.Reason) f64 {
+    return totals.by_reason[@backingInt(reason)];
+}
+
+/// What is wrong when old entries lead to content that is partly new, and never that of another
+/// file.
+fn writtenOver(totals: *const cuts.Totals) f64 {
+    return of(totals, .versions_mixed) + of(totals, .never_written) + of(totals, .apart);
+}
+
 test "what each way promises" {
     for (std.enums.values(store.Way)) |way| {
         for ([_]model.Kind{ .in_order, .usual }) |kind| {
@@ -20,7 +30,7 @@ test "what each way promises" {
                 errdefer std.debug.print("{t} {t} {s}\n{any}\n", .{ way, kind, list.name, totals });
                 try testing.expectEqual(0, totals.sampled_places);
                 try testing.expect(totals.of(.right) > 0);
-                const apart = totals.by_reason[@backingInt(history.Reason.apart)];
+                const apart = of(&totals, .apart);
                 switch (way) {
                     // The checks can fail.
                     .in_place => try testing.expect(totals.of(.not_noticed) > apart),
@@ -32,6 +42,10 @@ test "what each way promises" {
                     .new_place, .new_place_sum => {
                         try testing.expect(apart > 0);
                         try testing.expectEqual(apart, totals.wrong());
+                    },
+                    .journal_entries_over => {
+                        try testing.expect(of(&totals, .versions_mixed) > 0);
+                        try testing.expectEqual(writtenOver(&totals), totals.wrong());
                     },
                     else => {
                         try testing.expectEqual(0, totals.wrong());
@@ -56,8 +70,12 @@ test "cuts in the repair and in the change after it" {
             });
             errdefer std.debug.print("{t} {s} {any}\n{any}\n", .{ way, list.name, plan, totals });
             try testing.expectEqual(0, totals.sampled_places);
-            const apart = totals.by_reason[@backingInt(history.Reason.apart)];
-            try testing.expectEqual(if (way == .new_place or way == .new_place_sum) apart else 0, totals.wrong());
+            const apart = of(&totals, .apart);
+            try testing.expectEqual(switch (way) {
+                .new_place, .new_place_sum => apart,
+                .journal_entries_over => writtenOver(&totals),
+                else => 0,
+            }, totals.wrong());
         };
     };
 }
@@ -68,7 +86,7 @@ test "all sequences of two changes" {
         const totals = &result.totals;
         errdefer std.debug.print("{t}\n{any}\n", .{ way, totals.* });
         try testing.expectEqual(0, totals.sampled_places);
-        const apart = totals.by_reason[@backingInt(history.Reason.apart)];
+        const apart = of(totals, .apart);
         switch (way) {
             .in_place => try testing.expect(totals.of(.not_noticed) > apart),
             .in_place_sum => try testing.expectEqual(totals.wrong(), totals.of(.noticed) + apart),
@@ -76,9 +94,37 @@ test "all sequences of two changes" {
                 try testing.expect(apart > 0);
                 try testing.expectEqual(apart, totals.wrong());
             },
+            .journal_entries_over => {
+                try testing.expect(of(totals, .versions_mixed) > 0);
+                try testing.expectEqual(writtenOver(totals), totals.wrong());
+            },
             else => try testing.expectEqual(0, totals.wrong()),
         }
     }
+}
+
+test "content over the old one: right as long as nothing that counts is written over" {
+    const steps = [_]changes.Step{
+        .{ .change = &.{.{ .file = 0, .what = .replace, .length = 700 }} },
+        .confirm,
+        .{ .change = &.{.{ .file = 0, .what = .write, .at = 700, .length = 900 }} },
+        .{ .change = &.{.{ .file = 5, .what = .replace, .length = 1024 }} },
+        .confirm,
+        .{ .change = &.{.{ .file = 0, .what = .remove }} },
+        // Not into the blocks of the one that was removed: that is not confirmed yet.
+        .{ .change = &.{.{ .file = 1, .what = .replace, .length = 1500 }} },
+        .confirm,
+        .{ .change = &.{.{ .file = 2, .what = .replace, .length = 600 }} },
+        .confirm,
+        .{ .change = &.{.{ .file = 5, .what = .write, .at = 500, .length = 40 }} },
+        .confirm,
+    };
+    var plan: cuts.Plan = .{ .shape = cuts.shape(.journal_entries_over), .steps = steps[0 .. steps.len - 2] };
+    const right = try cuts.run(testing.allocator, plan);
+    try testing.expectEqual(0, right.wrong());
+    try testing.expect(right.disks > 100);
+    plan.steps = &steps;
+    try testing.expect((try cuts.run(testing.allocator, plan)).wrong() > 0);
 }
 
 test "one of two roots cannot be read" {

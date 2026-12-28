@@ -70,8 +70,9 @@ pub fn smaller(way: store.Way, by: u32) store.Shape {
         .way = way,
         .block_sectors = 1,
         .files = 8,
-        .blocks = if (way == .append) 80 - by else 40,
-        .journal = if (way == .journal_entries or way == .journal_entries_sum) 12 - by else 48 - by,
+        // With the last one the record that is moved last is still needed.
+        .blocks = if (way == .append) ([_]u32{ 80, 79, 78, 67 })[by] else 40,
+        .journal = if (way == .journal or way == .journal_sum) 48 - by else 12 - by,
         .id = 1,
     };
 }
@@ -167,7 +168,11 @@ pub const Cutter = struct {
             .buffer = try arena.allocator().alloc(u8, block_size),
         };
         cutter.arena = arena;
-        errdefer cutter.deinit();
+        errdefer {
+            cutter.before.deinit();
+            cutter.operations.deinit(gpa);
+            cutter.marks.deinit(gpa);
+        }
         try cutter.record();
         return cutter;
     }
@@ -208,7 +213,7 @@ pub const Cutter = struct {
         switch (step) {
             .change => |ops| {
                 c.end.begun += 1;
-                try makeChange(s, ops, c.end.begun, c.content);
+                try changes.makeChange(s, ops, c.end.begun, c.content);
             },
             .confirm => try s.confirm(),
         }
@@ -231,7 +236,7 @@ pub const Cutter = struct {
                 if (n < c.operations.items.len and c.operations.items[n] != .flush) continue;
             } else {
                 // Nothing new can be on the disk after a wait, only more can be confirmed.
-                if (operation == .wait and std.meta.eql(c.markAt(n), c.markAt(n - 1))) continue;
+                if (operation == .wait and c.markAt(n).confirmed == c.markAt(n - 1).confirmed) continue;
             }
             try c.place(&disk, n, &totals);
         }
@@ -406,11 +411,11 @@ pub const Cutter = struct {
         }
         if (confirmed) return .next_lost;
         // The list "rounds" has written this file too.
-        return if (try history_.oneOf(&c.history, &again, file, states[file], c.buffer)) null else .next_spoils;
+        return if (try history_.oneOf(&c.history, &again, file, states[file], c.buffer)) null else .versions_mixed;
     }
 
     fn changeAndConfirm(c: *Cutter, s: *Store, ops: []const changes.Op, version: u32) !void {
-        try makeChange(s, ops, version, c.content);
+        try changes.makeChange(s, ops, version, c.content);
         try s.confirm();
     }
 
@@ -480,19 +485,3 @@ pub const Cutter = struct {
         return null;
     }
 };
-
-pub fn makeChange(s: anytype, ops: []const changes.Op, version: u32, buffer: []u8) !void {
-    var list: [store.files_at_once]store.Change = undefined;
-    var used: usize = 0;
-    for (ops, list[0..ops.len]) |op, *change| {
-        const content = buffer[used..][0..op.length];
-        used += op.length;
-        changes.fill(content, op.file, version, op.at);
-        change.* = .{ .file = op.file, .what = switch (op.what) {
-            .replace => .{ .replace = content },
-            .write => .{ .write = .{ .at = op.at, .content = content } },
-            .remove => .remove,
-        } };
-    }
-    try s.change(list[0..ops.len]);
-}

@@ -10,10 +10,13 @@
 //! it. Then everything is flushed, and `confirm` returns. A block in the journal for everything keeps its
 //! place, because until the end is safe nothing is written there.
 //!
-//! In the journal for the entries the blocks go to free places before anything of the group is in
-//! the journal, and are flushed there. With the checksum that flush is left out as well: the
-//! entries have a checksum for each block. Only the last group can be without its blocks, because
-//! the one before it was flushed when the last one was begun.
+//! In the journal for the entries the blocks go to free places, and the flush before the end is for
+//! them too. With the checksum there is no such flush: the entries have a checksum for each block.
+//! Only the last group can be without its blocks, because the one before it was flushed when the
+//! last one was begun.
+//!
+//! `journal_entries_over` writes blocks over the old ones and takes free ones only where the file
+//! had none. A cut then leaves old entries with content that is partly new.
 //!
 //! When there is no room for another change, everything is written to its place, flushed, and the
 //! start sector says that the journal is empty from here on; flushed too, before anything in the
@@ -45,7 +48,7 @@ const Header = extern struct {
     id: u64,
     number: u64,
     kind: Kind,
-    /// Runs that follow, or for the end how many sectors the group has before it.
+    /// Runs that follow.
     count: u32 = 0,
     /// Of this sector and those that belong to it.
     sum: u32 = 0,
@@ -166,12 +169,9 @@ fn append(s: anytype, bytes: []const u8) !void {
     const sectors: u32 = @intCast(bytes.len / sector_size);
     s.ring.head = ring.after(s, s.ring.head, sectors);
     s.ring.used += sectors;
-    s.group_sectors += sectors;
 }
 
 pub fn confirm(s: anytype) !void {
-    if (!hasContent(s) and !hasSum(s)) try s.flush(.content);
-
     const header = newHeader(s, &s.parts.other[0], .sectors);
     for (s.parts.changed, 0..) |changed, i| {
         if (changed) addRun(header, s.places.table + @as(u32, @intCast(i)), 1);
@@ -191,11 +191,9 @@ pub fn confirm(s: anytype) !void {
     }
     if (!hasSum(s)) try s.flush(.group);
 
-    const end = newHeader(s, &s.parts.other[1], .end);
-    end.count = s.group_sectors;
+    _ = newHeader(s, &s.parts.other[1], .end);
     try append(s, &s.parts.other[1]);
     try s.flush(.last);
-    s.group_sectors = 0;
 }
 
 fn sectorsOf(s: anytype, table: []const u8, run: Run) []const u8 {
@@ -236,7 +234,7 @@ fn begin(s: anytype) !void {
 pub fn open(s: anytype) !void {
     @memset(s.parts.moved, 0);
     @memset(s.parts.not_home, false);
-    try s.disk.read(s.places.start, &s.parts.other[0]);
+    try s.get(s.places.start, &s.parts.other[0]);
     const start = @as(*const Start, @ptrCast(@alignCast(&s.parts.other[0]))).*;
     if (start.magic != Start.right_magic or start.tail >= s.places.ring_sectors) return error.NoStore;
 
@@ -299,9 +297,7 @@ fn groupAt(s: anytype, tail: u32, offset: u32, number: u64) !?u32 {
         if (header.number != number) return null;
         switch (header.kind) {
             .sectors => {},
-            .end => {
-                return if (header.count == length) length + 1 else null;
-            },
+            .end => return if (length == 0) null else length + 1,
             _ => return null,
         }
         if (header.count > most_runs) return null;

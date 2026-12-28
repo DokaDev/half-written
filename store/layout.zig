@@ -6,9 +6,15 @@
 //! |---|---|
 //! | in place, new place | table, content |
 //! | new place with checksum | table, second table, content |
-//! | both journals | start, journal, table, content |
-//! | copy on write | two roots, two sectors for each sector of the table, content |
+//! | journals | start, journal, table, content |
+//! | copy on write | two roots, two or three sectors for each sector of the table, content |
 //! | only append | start, log |
+//!
+//! A disk may have sectors of 4096 bytes inside and call them eight of 512. Then a write that was
+//! cut off can damage the seven beside it, which the disks of the tests never do. The two roots lie
+//! so far apart that not both can be hit, and blocks of 4096 bytes begin where such a sector does.
+//! Nothing else is kept apart: sectors of the table lie side by side, also both places of the same
+//! one, a new group lies beside the confirmed one before it, and the start sector beside sector 0.
 const std = @import("std");
 
 pub const sector_size = 512;
@@ -22,6 +28,8 @@ pub const files_at_once = 2;
 pub const most_table_sectors = 60;
 pub const most_files = most_table_sectors * entries_in_sector;
 pub const entries_in_sector = sector_size / @sizeOf(Entry);
+/// In sectors, from sector 0 to the first root, from there to the second and to the table.
+pub const root_distance = 8;
 
 /// `_sum`: a checksum takes the place of the flush before the step that makes a change count.
 pub const Way = enum(u8) {
@@ -39,13 +47,15 @@ pub const Way = enum(u8) {
     /// Copy on write where also everything stays that the older of the two roots leads to.
     both_roots,
     both_roots_sum,
+    /// Journal for the entries, but new content goes over the old one and not to free blocks.
+    journal_entries_over,
 
     /// How many places on the disk each sector of the table has. A new one never goes where a root
     /// that has to stay whole leads to.
     pub fn tableCopies(way: Way) u32 {
         return switch (way) {
             .in_place, .in_place_sum, .new_place => 1,
-            .journal, .journal_sum, .journal_entries, .journal_entries_sum => 1,
+            .journal, .journal_sum, .journal_entries, .journal_entries_sum, .journal_entries_over => 1,
             .new_place_sum, .copy_on_write, .copy_on_write_sum => 2,
             .both_roots, .both_roots_sum => 3,
             .append => 0,
@@ -62,7 +72,7 @@ pub const Way = enum(u8) {
             .in_place_sum, .new_place_sum, .journal_entries_sum, .copy_on_write_sum, .both_roots_sum, .append => true,
             // The checksum of the journal is over the group; at its place the content has none.
             .journal_sum => false,
-            .in_place, .new_place, .journal, .journal_entries, .copy_on_write, .both_roots => false,
+            .in_place, .new_place, .journal, .journal_entries, .copy_on_write, .both_roots, .journal_entries_over => false,
         };
     }
 };
@@ -103,14 +113,18 @@ pub const Shape = struct {
         const table = shape.tableSectors() * shape.way.tableCopies();
         var places_: Places = switch (shape.way) {
             .in_place, .in_place_sum, .new_place, .new_place_sum => .{ .table = 1, .content = 1 + table },
-            .journal, .journal_sum, .journal_entries, .journal_entries_sum => .{
+            .journal, .journal_sum, .journal_entries, .journal_entries_sum, .journal_entries_over => .{
                 .start = 1,
                 .ring = 2,
                 .ring_sectors = shape.journal,
                 .table = 2 + shape.journal,
                 .content = 2 + shape.journal + table,
             },
-            .copy_on_write, .copy_on_write_sum, .both_roots, .both_roots_sum => .{ .start = 1, .table = 3, .content = 3 + table },
+            .copy_on_write, .copy_on_write_sum, .both_roots, .both_roots_sum => .{
+                .start = root_distance,
+                .table = 3 * root_distance,
+                .content = 3 * root_distance + table,
+            },
             .append => .{ .start = 1, .ring = 2, .ring_sectors = shape.blocks * shape.block_sectors, .content = 2 },
         };
         // A block does not cross the border of what a disk with sectors of 4096 bytes writes whole.
@@ -122,7 +136,7 @@ pub const Shape = struct {
 
 pub fn hasJournal(way: Way) bool {
     return switch (way) {
-        .journal, .journal_sum, .journal_entries, .journal_entries_sum => true,
+        .journal, .journal_sum, .journal_entries, .journal_entries_sum, .journal_entries_over => true,
         else => false,
     };
 }
