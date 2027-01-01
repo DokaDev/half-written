@@ -9,7 +9,7 @@ const select_port = 0x510;
 const data_port = 0x511;
 const key_signature = 0x0000;
 const key_directory = 0x0019;
-const file_name = "opt/half-written/order";
+const file_name = "opt/crash-safe-writes/order";
 
 var storage: [128]u8 = undefined;
 

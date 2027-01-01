@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Build the kernel, start it in QEMU with the loader of first-light and an empty NVMe disk, print the
+# Build the kernel, start it in QEMU with the loader of uefi-elf-loader and an empty NVMe disk, print the
 # serial output:
 #   tools/boot.sh [kvm|tcg] [MiB] [run]
 #     start        starts and ends
@@ -24,8 +24,8 @@ case $accel in
 esac
 limit=${BOOT_LIMIT:-$limit}
 root=$(cd "$(dirname "$0")/.." && pwd)
-if [ ! -e "$root/first-light/dev" ]; then
-    echo "boot.sh: first-light/ is empty, fetch it with: git submodule update --init" >&2
+if [ ! -e "$root/uefi-elf-loader/dev" ]; then
+    echo "boot.sh: uefi-elf-loader/ is empty, fetch it with: git submodule update --init" >&2
     exit 2
 fi
 

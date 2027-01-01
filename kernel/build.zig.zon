@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 .{
-    .name = .half_written_kernel,
+    .name = .crash_safe_writes_kernel,
     .version = "0.1.0",
-    .fingerprint = 0x5d309a80b75594ff,
+    .fingerprint = 0xa0ec04ab75594ff,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
-        .first_light = .{ .path = "../first-light" },
-        .half_written = .{ .path = ".." },
+        .uefi_elf_loader = .{ .path = "../uefi-elf-loader" },
+        .crash_safe_writes = .{ .path = ".." },
     },
     .paths = .{""},
 }

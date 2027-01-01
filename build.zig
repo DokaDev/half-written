@@ -7,7 +7,7 @@ const required_zig = "0.17.1";
 comptime {
     // Every minor release of Zig changes the language, and minimum_zig_version is only advice.
     if (!std.mem.eql(u8, builtin.zig_version_string, required_zig))
-        @compileError("half-written needs exactly Zig " ++ required_zig ++ ", this is " ++
+        @compileError("crash-safe-writes needs exactly Zig " ++ required_zig ++ ", this is " ++
             builtin.zig_version_string ++ "; ./dev provides the right one");
 }
 

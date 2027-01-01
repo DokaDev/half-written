@@ -1,4 +1,4 @@
-# half-written
+# crash-safe-writes
 
 Research notes: what is left on a disk if the power fails while a file is being written, x86_64.
 The same changes of the same files, written in several ways, and the power cut at every place.
@@ -19,7 +19,7 @@ Not looked at: directories and rights, disks that wear out, several disks, sever
 
 ## Known before the start
 
-- From the notes of [first-light](https://github.com/DokaDev/first-light): after the loader has left the firmware there is no driver for a disk. The direct map holds memory only, so the kernel has to map the registers of a device itself.
+- From the notes of [uefi-elf-loader](https://github.com/DokaDev/uefi-elf-loader): after the loader has left the firmware there is no driver for a disk. The direct map holds memory only, so the kernel has to map the registers of a device itself.
 - The NVMe disk of QEMU 10.0.13 reports a write cache and promises that one logical block is written whole. The bit that asks for a write to go past the cache (`FUA`) is defined in its [header](https://github.com/qemu/qemu/blob/v10.0.13/include/block/nvme.h#L741) and used nowhere in the [device](https://github.com/qemu/qemu/blob/v10.0.13/hw/nvme/ctrl.c).
 - QEMU can write down every write and every flush that reaches a disk, in their order and with their data ([blklogwrites](https://github.com/qemu/qemu/blob/v10.0.13/block/blklogwrites.c)).
 

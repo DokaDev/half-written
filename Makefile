@@ -14,7 +14,7 @@ WHAT ?= changes
 cuts:
 	./dev zig build cuts -- $(WHAT)
 
-# In QEMU with the loader of first-light. Needs /dev/kvm; tools/boot.sh tcg does not.
+# In QEMU with the loader of uefi-elf-loader. Needs /dev/kvm; tools/boot.sh tcg does not.
 boot:
 	tools/boot.sh kvm
 

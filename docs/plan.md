@@ -4,7 +4,7 @@
 
 - **Store**: a few files in blocks on a disk, written in one of the ways below. It touches no hardware. All it knows of a disk is: read, write, wait for the writes that were given to it, flush. The same code runs in the kernel and as an ordinary program.
 - **Model of a disk**: memory that remembers every version of every sector since the last flush, and can be cut at any time.
-- **Kernel**: the loader and the machine of [first-light](https://github.com/DokaDev/first-light) as a submodule, a driver for an NVMe disk, and the store on it. The disk with the store is not the one the machine starts from.
+- **Kernel**: the loader and the machine of [uefi-elf-loader](https://github.com/DokaDev/uefi-elf-loader) as a submodule, a driver for an NVMe disk, and the store on it. The disk with the store is not the one the machine starts from.
 
 The files have numbers in place of names. The size of a file and the place of its blocks are in its entry, all entries have the same size and none crosses the border of a sector.
 

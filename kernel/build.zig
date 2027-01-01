@@ -11,7 +11,7 @@ comptime {
 }
 
 pub fn build(b: *std.Build) void {
-    const repository = b.dependency("half_written", .{});
+    const repository = b.dependency("crash_safe_writes", .{});
     const x86 = std.Target.x86;
     const module = b.createModule(.{
         .root_source_file = b.path("main.zig"),
@@ -35,7 +35,7 @@ pub fn build(b: *std.Build) void {
         .unwind_tables = .none,
         .imports = &.{
             .{ .name = "boot_info", .module = b.createModule(.{
-                .root_source_file = b.dependency("first_light", .{}).path("common/boot_info.zig"),
+                .root_source_file = b.dependency("uefi_elf_loader", .{}).path("common/boot_info.zig"),
             }) },
             .{ .name = "store", .module = repository.module("store") },
             .{ .name = "changes", .module = repository.module("changes") },

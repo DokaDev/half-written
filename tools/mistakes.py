@@ -203,7 +203,7 @@ def main(accel, *wanted):
     try:
         COPY.mkdir(parents=True)
         leave_out = shutil.ignore_patterns(".git", ".zig-cache", "zig-out", "build", "__pycache__")
-        for part in "container", "first-light", "kernel", "store", "tests", "tools":
+        for part in "container", "uefi-elf-loader", "kernel", "store", "tests", "tools":
             shutil.copytree(ROOT / part, COPY / part, symlinks=True, ignore=leave_out)
         for part in "dev", "build.zig", "build.zig.zon":
             shutil.copy2(ROOT / part, COPY / part)

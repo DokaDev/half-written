@@ -52,7 +52,7 @@ set -- qemu-system-x86_64 -machine q35 -accel "$accel" -cpu "$cpu" -m "$memory" 
     -drive format=raw,snapshot=on,file=build/boot.img \
     -blockdev "$store,node-name=${WRITES:+under-}store" \
     -device nvme,drive=store,serial=store"${NVME_OPTIONS:-}" \
-    -fw_cfg name=opt/half-written/order,string="$order" \
+    -fw_cfg name=opt/crash-safe-writes/order,string="$order" \
     -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04
 if [ -n "${WRITES:-}" ]; then
     # Above the recorder: a write that has to wait here has not reached the disk.
